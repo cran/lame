@@ -408,7 +408,7 @@
 		product <- tcrossprod(u, v)
 		product_mean <- product_mean + product / S
 		# the summaries the between-chain gate compares, as on the other sampler
-		chain_acc <- .lame_chain_acc_update(chain_acc, s, n_summary, path, path, u, v, symmetric = TRUE)
+		chain_acc <- .lame_chain_acc_update(chain_acc, s, n_summary, path, path, u, v)
 		for (t in seq_len(nt)) {
 			eta <- matrix(matrix(X[[t]], n * n, cx$p) %*% f$BETA[s, , t], n, n) +
 				outer(path[, t], path[, t], "+") + product
@@ -495,14 +495,10 @@
 }
 
 # leading eigenvectors U and eigenvalues L of the posterior mean product, with V = U L
+# (see .lame_static_positions); the zero matrices only carry the rank
 .lame_tempered_factors <- function(f, rank) {
-	ev <- eigen(f$ULUPM, symmetric = TRUE)
-	take <- order(abs(ev$values), decreasing = TRUE)[seq_len(rank)]
-	f$U <- ev$vectors[, take, drop = FALSE]
-	rownames(f$U) <- rownames(f$ULUPM)
-	f$L <- ev$values[take]
-	f[["V"]] <- sweep(f$U, 2L, f$L, "*")
-	f
+	f$U <- f[["V"]] <- matrix(0, nrow(f$ULUPM), rank)
+	.lame_static_positions(f)
 }
 
 # pooled fit of several tempered chains: factors of the pooled product and the tempering record of each chain
@@ -605,7 +601,7 @@
 	invisible(TRUE)
 }
 
-.lame_tempered_run <- function(args, input, design, cx, call, requested_prior, resume = NULL) {
+.lame_tempered_run <- function(args, design, cx, call, requested_prior, resume = NULL) {
 	kernel <- "tempered_binary_143_v3"
 	# transitions per sweep of the replica at power one
 	cold_steps <- 4L
@@ -778,7 +774,7 @@
 			"i" = "Use {.code family = \"binary\", symmetric = TRUE, dynamic_ab = TRUE, dynamic_uv = FALSE, R > 0}, with {.arg dynamic_beta} unset."
 		))
 	for (nm in c(
-		"Xrow", "Xcol", "R_row", "R_col", "odmax", "dynamic_beta_per_actor",
+		"Xrow", "Xcol", "R_row", "R_col", "dynamic_beta_per_actor",
 		"time_index", "period_exposure", "log_lik_path", "out_file"
 	)) {
 		if (!is.null(get(nm, envir = e, inherits = FALSE)))
@@ -847,7 +843,7 @@
 	args$prior <- prior
 	args$Y <- input$Y; args$Xdyad <- input$Xdyad; args$R <- input$R; args$g <- design$g
 	fit <- .lame_tempered_rng(args$seed, function() {
-		a <- .lame_tempered_run(args, input, design, cx, e$mc, requested_prior, resume)
+		a <- .lame_tempered_run(args, design, cx, e$mc, requested_prior, resume)
 		n_summary <- if (isTRUE(e$.chain_ctx$record)) args$nscan %/% args$odens else 0L
 		f <- .lame_tempered_output(a, input, design, options, args$save_log_lik, args$gof, n_summary)
 		f$terminated_early <- a$terminated_early

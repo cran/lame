@@ -15,12 +15,10 @@ init_bipartite_startvals <- function(
 	RB,
 	Tn,
 	Xlist = NULL,
-	odmax = NULL,
 	unit_var = 1
 ) {
 
-	# seed Z; the rank families (cbin, frn) need a seed that respects their bounds, since the row-cone
-	# samplers condition on bounds built from the surrounding Z and an all-NA seed never moves
+	# seed Z
 	Z <- array(dim = c(nA, nB, Tn))
 
 	for (t in 1:Tn) {
@@ -59,31 +57,6 @@ init_bipartite_startvals <- function(
 			)
 			miss <- is.na(Z[, , t])
 			if (any(miss)) Z[, , t][miss] <- stats::rnorm(sum(miss), 0, 1)
-		} else if (family == "cbin") {
-			# y = 1 -> z > 0, y = 0 -> z < 0, NA unconstrained
-			slice <- matrix(stats::rnorm(nA * nB), nA, nB)
-			pos <- !is.na(Yt) & Yt == 1
-			neg <- !is.na(Yt) & Yt == 0
-			slice[pos] <- abs(slice[pos])
-			slice[neg] <- -abs(slice[neg])
-			Z[, , t] <- slice
-		} else if (family == "frn") {
-			# nominated cells start positive in rank order, observed non-nominations negative,
-			# missing cells standard normal
-			slice <- matrix(stats::rnorm(nA * nB), nA, nB)
-			for (i in seq_len(nA)) {
-				not_nominated <- which(Yt[i, ] == 0)
-				slice[i, not_nominated] <- -abs(slice[i, not_nominated])
-				ranked <- which(Yt[i, ] > 0)
-				if (length(ranked)) {
-					by_rank <- ranked[order(Yt[i, ranked], decreasing = TRUE)]
-					slice[i, by_rank] <- sort(
-						abs(stats::rnorm(length(ranked))),
-						decreasing = TRUE
-					)
-				}
-			}
-			Z[, , t] <- slice
 		}
 	}
 
@@ -219,7 +192,7 @@ init_bipartite_startvals <- function(
 			skipped <- c(skipped, "Sab")
 		}
 	}
-	for (nm in c("rho_uv", "sigma_uv", "rho_ab", "sigma_ab", "level_move_sd")) take(nm, scalar_ok)
+	for (nm in c("rho_uv", "sigma_uv", "rho_ab", "sigma_ab")) take(nm, scalar_ok)
 	if (length(skipped) > 0L) {
 		cli::cli_warn(c(
 			"{.arg start_vals} slot{?s} {.val {skipped}} do{?es/} not match this bipartite panel and {?is/are} ignored.",

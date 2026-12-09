@@ -1,5 +1,4 @@
-# the prior of the multiplicative effects of a unipartite network: one definition (R/uv_prior.R) that ame(), lame(),
-# the exact moves and the empirical-Bayes estimators read
+# the prior of the multiplicative effects: one definition read by ame(), lame() and the EB fits
 skip_on_cran()
 
 test_that("the degrees of freedom are the smallest for which the prior has a finite mean", {
@@ -17,7 +16,7 @@ test_that("the scale is the data scale for normal and one where the link fixes i
 	n = 30
 	Y = matrix(rnorm(n * n, 3, 2), n) + outer(rnorm(n, 0, 1.5), rnorm(n, 0, 1.5), "+"); diag(Y) = NA
 	for (fam in c(
-		"binary", "ordinal", "cbin", "frn", "poisson"
+		"binary", "ordinal", "poisson"
 	)) expect_identical(lame:::.lame_uv_prior_scale(Y, fam), 1)
 	# typical size of the additive effects: root mean variance of the row and column means of the centred response
 	# (u_i'v_j has the units of the response, so a scale in y^2 would give y and 1000 y different priors)
@@ -101,27 +100,6 @@ test_that("ame() and lame() fit under the same prior of the factors, for every f
 	expect_equal(f$prior$kappa0, 9); expect_equal(f$prior$Suv0, diag(2) * .3)
 })
 
-test_that("the moves and the exact densities that integrate the factor covariance out read the same prior", {
-	for (R in 1:3) {
-		df = lame:::.lame_uv_prior_df(R)
-		u = lame:::.lame_uv_prior_unit(R)
-		expect_equal(u$df, df); expect_equal(u$scale, diag(df, 2L * R))
-		# the draw of the collapsed actor move under the default (lame()) is the inverse-Wishart of the shared prior
-		set.seed(40 + R); n = 9L
-		U = matrix(rnorm(n * R), n); V = matrix(rnorm(n * R), n); W = cbind(U, V)
-		draws = replicate(3000, lame:::.lame_actor_move_suv(U, V, n, R, TRUE))
-		mean_theory = (u$scale + crossprod(W)) / (n + u$df - 2 * R - 1)
-		expect_lt(max(abs(apply(draws, c(1, 2), mean) - mean_theory)) / max(abs(mean_theory)), .1)
-	}
-	# the scale move of the static positions: the density ratio of the shared prior
-	set.seed(3); n = 6L; R = 2L; W = matrix(rnorm(n * 2 * R), n); f = .7
-	ev = eigen(crossprod(W), symmetric = TRUE, only.values = TRUE)$values
-	df = lame:::.lame_uv_prior_df(R)
-	lp = function(W) -(n + df) / 2 * as.numeric(determinant(df * diag(2 * R) + crossprod(W), logarithm = TRUE)$modulus)
-	oracle = lp(sqrt(f) * W) - lp(W) + n * R * log(f)
-	expect_equal(lame:::.lame_static_scale_logratio(f, 0, 0, ev, n, R, TRUE), oracle, tolerance = 1e-10)
-})
-
 test_that("the variational prior of a directed network is the shared one", {
 	set.seed(21)
 	n = 30
@@ -166,15 +144,11 @@ test_that("the link-fixed families take the data scale of their additive effects
 	)
 	Y2 = array(c(Yb, Yb), c(n, n, 2L))
 	expect_equal(lame:::.lame_uv_prior(Y2, "binary", 2L)[c("df", "scale")], pr[c("df", "scale")], tolerance = 1e-12)
-	# ordinal, cbin and frn: the probit moments of the additive prior; poisson: the log-rate moments
+	# ordinal: the probit moments of the additive prior; poisson: the log-rate moments
 	Yo = matrix(as.integer(cut(Z, c(-Inf, -.7, 0, .7, Inf))), n); diag(Yo) = NA
-	sc = lame:::.lame_probit_ab_scale(Yo, "ordinal")
+	sc = lame:::.lame_probit_ab_scale(Yo)
 	po = lame:::.lame_uv_prior(Yo, "ordinal", 2L)
 	expect_equal(po$scale, sc$vscale); expect_equal(po$df, 6L)
-	Yc = Yb; Yc[is.na(Yc)] = NA
-	sc = lame:::.lame_probit_ab_scale(Yc, "cbin", rep(n, n))
-	pc = lame:::.lame_uv_prior(Yc, "cbin", 1L, rep(n, n))
-	expect_equal(pc$scale, sc$vscale); expect_equal(pc$df, as.integer(round(4 * sc$vdfmlt)))
 	Yp = matrix(rpois(n * n, exp(Z / 2)), n); diag(Yp) = NA
 	pp = lame:::.lame_uv_prior(Yp, "poisson", 2L)
 	expect_equal(pp$scale, lame:::.ame_pois_effect_scale(Yp)); expect_equal(pp$df, 6L)

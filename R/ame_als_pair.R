@@ -3,7 +3,7 @@
 #   P(y_ij, y_ji | eta_ij, eta_ji, rho) = Phi2(s_ij eta_ij, s_ji eta_ji; s_ij s_ji rho),  s = 2 y - 1,
 # and a dyad with one missing cell has the probit probability of the other. the mean-field fit
 # (R/ame_als_meanfield.R) uses the expected pair log probability, its score and 2 x 2 information by tensor
-# Gauss-Hermite quadrature; rho takes the posterior mean of a quadratic model under the samplers' prior.
+# Gauss-Hermite quadrature; rho takes the posterior mean of a quadratic model under the fast route's prior (.ae_rho_prior_power).
 # compiled kernels are in src/ae_kernels.cpp (their R references are in the tests)
 
 # log of the bivariate normal cdf Phi2(a, b; r) by the compiled kernel: pbivnorm's scheme, with
@@ -18,19 +18,17 @@
 	ae_pair_logp_cpp(a, b, r, .ae_threads())
 }
 
-# expected log probability of a pair, its score psi and information W in the two predictors, and the score
-# and curvature of rho, for (eta1, eta2) bivariate normal (m1, m2, v1, v2, cv), by a tensor Gauss-Hermite
-# rule of K nodes a side; s1, s2 the signs 2 y - 1. compiled kernel (mode 0 of ae_pair_quad_cpp), one row
-# per pair; `chunk` is ignored
-.ae_pair_quad <- function(m1, m2, v1, v2, cv, s1, s2, rho, K = 7L, chunk = 8192L) {
+# expected log probability of a pair, its score and information, and rho's score and curvature,
+# under a bivariate normal (eta1, eta2) by tensor Gauss-Hermite with K nodes a side (compiled)
+.ae_pair_quad <- function(m1, m2, v1, v2, cv, s1, s2, rho, K = 7L) {
 	ae_pair_quad_cpp(m1, m2, v1, v2, cv, s1, s2, rho, as.integer(K), 0L, FALSE, FALSE, .ae_threads())
 }
 
 # expected Fisher information problem of a pair under q, (eta_1, eta_2) bivariate normal, by a tensor
 # Gauss-Hermite rule of K[i] nodes a side (K may differ by pair); returns ell, the expected score and information,
 # with `deriv` their derivatives in the two means and with `rho_deriv` (needs `deriv`) those in the correlation.
-# compiled kernel (mode 1 of ae_pair_quad_cpp): vectorised over the pairs, one thread unless
-# options(lame.als_threads) says more
+# compiled kernel (mode 1 of ae_pair_quad_cpp): vectorised over the pairs, threads from
+# .ae_threads()
 .ae_pair_quad_fisher <- function(m1, m2, v1, v2, cv, s1, s2, rho, K, deriv = FALSE, rho_deriv = FALSE) {
 	ae_pair_quad_cpp(m1, m2, v1, v2, cv, s1, s2, rho, as.integer(K), 1L, deriv, rho_deriv, .ae_threads())
 }
@@ -67,8 +65,7 @@
 	if (is.null(S$Sc)) return(rep(0, cx$pair$n_pairs))
 	nr <- cx$nr
 	i <- cx$pair$i; j <- cx$pair$j
-	Sc <- S$Sc
-	Sc[cbind(i, j)] + Sc[cbind(i, nr + i)] + Sc[cbind(nr + j, j)] + Sc[cbind(nr + j, nr + i)]
+	ae_pair_cov_cpp(.ae_acov_full(S$Sc), i, j, nr)
 }
 
 # expected working problem of every cell when dyads are pairs: the .ae_mf_cells arrays (a pair's log
@@ -82,28 +79,27 @@
 	m1 <- eta[pc$one]; m2 <- eta[pc$two]
 	cvv <- .ae_pair_cov(cx, S)
 	q <- .ae_pair_quad(m1, m2, V3[pc$one], V3[pc$two], cvv, pc$s1, pc$s2, rho, cx$pair_quad)
-	# cap the working-response increment at 30, as in the IRLS step
-	cap <- function(psi, w) {
-		delta <- psi / pmax(w, 1e-12)
-		big <- abs(delta) > 30
-		if (any(big)) w[big] <- abs(psi[big]) / 30
-		w
-	}
-	w1 <- cap(q$psi1, q$w11); w2 <- cap(q$psi2, q$w22)
-	z <- w <- ell <- cw <- G <- array(0, dim(cx$y))
-	z[pc$one] <- m1 + q$psi1 / pmax(w1, 1e-12)
-	z[pc$two] <- m2 + q$psi2 / pmax(w2, 1e-12)
-	w[pc$one] <- w1; w[pc$two] <- w2
-	ell[pc$one] <- q$ell
-	cw[pc$one] <- q$w12; cw[pc$two] <- q$w12
-	G[pc$one] <- w1 * m1 + q$w12 * m2 + q$psi1
-	G[pc$two] <- w2 * m2 + q$w12 * m1 + q$psi2
-	rest <- which(is.finite(yy))
-	z[rest] <- wk$z[rest]; w[rest] <- wk$w[rest]; ell[rest] <- wk$ell[rest]
-	G[rest] <- wk$w[rest] * wk$z[rest]
+	# response increment capped at 30, as in the IRLS step (ae_pair_assemble_cpp)
+	pa <- ae_pair_assemble_cpp(
+		cx$y,
+		pc$one,
+		pc$two,
+		m1,
+		m2,
+		q$psi1,
+		q$psi2,
+		q$w11,
+		q$w22,
+		q$w12,
+		q$ell,
+		wk$z,
+		wk$w,
+		wk$ell,
+		.ae_threads()
+	)
 	list(
-		wk = list(z = z, w = w, ell = ell),
-		pair = list(cw = cw, G = G, rs = sum(q$rs), rc = sum(q$rc), rho = rho, cv = cvv)
+		wk = list(z = pa$z, w = pa$w, ell = pa$ell),
+		pair = list(cw = pa$cw, G = pa$G, rs = sum(q$rs), rc = sum(q$rc), rho = rho, cv = cvv)
 	)
 }
 
@@ -130,52 +126,29 @@
 
 # the sums of the cross weights that the additive block needs: the dyad-level sums over time
 # of cw, of cw [1, x] (gmc: the cross analogue of gm), the (theta, theta) block
-# sum cw x_ij x_ji' and the (theta, actor) blocks, from the compiled kernel (ae_pair_cross_cpp).
+# sum cw x_ij x_ji' and the (theta, actor) blocks, by the kernel ae_pair_cross_sums_cpp.
 # cw is symmetric in (i, j) within a period
 .ae_pair_cross <- function(cx, cw) {
-	nr <- cx$nr; Tt <- cx$Tt; p <- cx$p
-	pa <- p + 1L
-	cw[!is.finite(cw)] <- 0
-	Csum <- rowSums(cw, dims = 2L)
-	gmc <- .ae_eb_hprime_sums(cw, cx$X, nr, nr, Tt, p)
-	cr <- ae_pair_cross_cpp(cw, cx$X, nr, Tt, p)
-	Mka <- array(cr$Mk, c(nr, nr, pa))
-	Mk <- lapply(seq_len(pa), function(k) Mka[, , k])
-	list(
-		Csum = Csum,
-		gmc = gmc,
-		xx = cr$xx,
-		Mk = Mk,
-		d = rowSums(Csum),
-		th_a = t(vapply(Mk, colSums, numeric(nr))),
-		th_b = t(vapply(Mk, rowSums, numeric(nr)))
-	)
+	ae_pair_cross_sums_cpp(cw, cx$X, cx$nr, cx$Tt, cx$p, .ae_threads())
 }
 
 # add the cross blocks to the likelihood part of the normal equations of
 # (mu, beta | actor effects | gamma): H += sum_{ordered (i, j), t} cw_ijt g_ij g_ji'
 # with g_ij the gradient of the predictor of the cell in the parameters
+# (the actor block, .ae_ak_build(), adds Csum to both diagonal blocks and d to the (a_i, b_i) entries)
 .ae_pair_add_cross <- function(ctx, cross) {
 	nr <- ctx$nr
-	ia <- ctx$i_s[seq_len(nr)]; ib <- ctx$i_s[nr + seq_len(nr)]
-	H <- ctx$H
-	H[ctx$i_th, ctx$i_th] <- H[ctx$i_th, ctx$i_th] + cross$xx
-	H[ia, ctx$i_th] <- H[ia, ctx$i_th] + t(cross$th_a)
-	H[ctx$i_th, ia] <- H[ctx$i_th, ia] + cross$th_a
-	H[ib, ctx$i_th] <- H[ib, ctx$i_th] + t(cross$th_b)
-	H[ctx$i_th, ib] <- H[ctx$i_th, ib] + cross$th_b
-	H[ia, ia] <- H[ia, ia] + cross$Csum
-	H[ib, ib] <- H[ib, ib] + cross$Csum
-	H[cbind(ia, ib)] <- H[cbind(ia, ib)] + cross$d
-	H[cbind(ib, ia)] <- H[cbind(ib, ia)] + cross$d
-	ctx$H <- H
+	ia <- seq_len(nr); ib <- nr + seq_len(nr)
+	ctx$Hth <- ctx$Hth + cross$xx
+	ctx$C[ia, ] <- ctx$C[ia, , drop = FALSE] + t(cross$th_a)
+	ctx$C[ib, ] <- ctx$C[ib, , drop = FALSE] + t(cross$th_b)
 	ctx$cross <- cross
 	ctx
 }
 
 # cross blocks of the information involving the factor rows, added to `H` of .ae_eb_extend; the factors
 # of two actors are independent under q, so the second moments are products of means
-.ae_pair_extend <- function(H, ctx, ab, fit) {
+.ae_pair_extend <- function(H, ctx, fit) {
 	cross <- ctx$cross
 	nr <- ctx$nr; nc <- ctx$nc; m0 <- ctx$m
 	U <- fit$U; V <- fit[["V"]]
@@ -208,8 +181,8 @@
 
 
 # posterior mean and sd of rho under a Gaussian approximation of the expected log likelihood about rho_c
-# with precision `prec` and the samplers' prior (R/rho_prior.R), on a grid of theta = asin(rho) with Jacobian cos(theta)
-.ae_pair_rho_post <- function(rho_c, prec, power = .lame_rho_prior_power(), ngrid = 4001L) {
+# with precision `prec` and the fast route's prior (R/rho_prior.R), on a grid of theta = asin(rho) with Jacobian cos(theta)
+.ae_pair_rho_post <- function(rho_c, prec, power = .ae_rho_prior_power(), ngrid = 4001L) {
 	th <- (seq_len(ngrid) - 0.5) / ngrid * pi - pi / 2
 	r <- sin(th)
 	lw <- -0.5 * prec * (r - rho_c)^2 + .lame_rho_prior_log(r, power) + log(cos(th))
@@ -218,7 +191,7 @@
 	list(mean = m, sd = sqrt(sum(w * (r - m)^2) / sum(w)))
 }
 
-# update of rho: the posterior mean, under the samplers' prior, of the quadratic model peaked at
+# update of rho: the posterior mean, under the fast route's prior, of the quadratic model peaked at
 # rho + score / curvature (a mode would sit on the boundary where the pairs say little); with non-positive
 # curvature, a quarter step in the direction of the score
 .ae_pair_rho_next <- function(pair, rho, step_max = 0.2, bound = 0.98) {

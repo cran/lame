@@ -313,19 +313,33 @@ test_that("the prior of the actor effects of a count network has the sampler's s
 	expect_null(lame:::.ae_eb_prior(prep, FALSE)$family)
 })
 
-test_that("a count network with no finite estimate is refused, not returned unconverged", {
+test_that("an all-zero count network is refused, not returned unconverged", {
 	d = sim_pln_net(16, seed = 6)
 	Y0 = d$Y; Y0[!is.na(Y0)] = 0
 	expect_error(ame_als(Y0, Xdyad = d$X, family = "poisson", verbose = FALSE), class = "lame_als_separation")
+})
+
+test_that("a covariate non-zero only on zero counts is fitted under the coefficient prior and warned about", {
+	d = sim_pln_net(16, seed = 6)
 	# a dyadic covariate of one sign that is non-zero only where every count is zero
 	blk = matrix(0, 16, 16); blk[1:4, 5:8] = 1
 	Yb = d$Y; Yb[blk == 1] = 0
 	Xb = array(c(d$X[, , 1], blk), c(16, 16, 2), dimnames = list(rownames(Yb), colnames(Yb), c("x", "blk")))
-	expect_error(
-		ame_als(Yb, Xdyad = Xb, family = "poisson", verbose = FALSE),
-		class = "lame_als_separation",
-		regexp = "blk"
-	)
+	w = NULL
+	fit = withCallingHandlers(ame_als(Yb, Xdyad = Xb, family = "poisson", verbose = FALSE),
+		lame_als_separation = function(e) { w <<- e; invokeRestart("muffleWarning") })
+	expect_s3_class(w, "lame_als_separation")
+	expect_match(conditionMessage(w), "blk", fixed = TRUE)
+	expect_true(fit$eb$coef_separation$separated)
+	expect_lt(fit$eb$coef_separation$cells, 1)
+	expect_true("blk_dyad" %in% names(fit$eb$coef_separation$directions[[1]]))
+	se = sqrt(diag(vcov(fit)))
+	expect_true(all(is.finite(coef(fit))) && all(is.finite(se)) && all(se > 0))
+	expect_lt(coef(fit)[["blk_dyad"]], 0)
+	# the identified fit of the same network without the block covariate does not warn
+	expect_no_warning(fit2 <- ame_als(Yb, Xdyad = Xb[, , 1, drop = FALSE], family = "poisson", verbose = FALSE),
+		class = "lame_als_separation")
+	expect_false(fit2$eb$coef_separation$separated)
 })
 
 test_that("the compiled and the R engines give the same Poisson fit", {
@@ -488,6 +502,8 @@ test_that("a pair stage that fails is reported and the fit keeps independent cel
 })
 
 test_that("the replicates of a bootstrap form the pair stage, so that their correlation is the one of the fit", {
+	# the test counts the refits in this process
+	withr::local_options(lame.cores = 1L)
 	skip_on_cran()
 	d = sim_pln_net(24, seed = 14)
 	f = suppressWarnings(ame_als(d$Y, Xdyad = d$X, family = "poisson", R = 0, verbose = FALSE))
@@ -641,8 +657,8 @@ test_that("the scale of the prior of the noise variance is the sampler's prior$s
 		)
 	)
 	expect_equal(g$eb$ve_prior[["s20"]], 4)
-	# the keys the estimator does not read, and a scale for a family without a noise variance, are reported
-	expect_warning(
+	# unread keys and a scale for a family without a noise variance are refused
+	expect_error(
 		ame_als(
 			d$Y,
 			Xdyad = d$X,
@@ -652,11 +668,11 @@ test_that("the scale of the prior of the noise variance is the sampler's prior$s
 			verbose = FALSE,
 			prior = list(Sab0 = diag(2))
 		),
-		"no counterpart"
+		class = "lame_prior_unused"
 	)
-	expect_warning(
+	expect_error(
 		ame_als(1 * (d$Y > 0), family = "binary", R = 0, dcor = FALSE, verbose = FALSE, prior = list(s20 = 2)),
-		"Poisson and normal estimators only"
+		class = "lame_prior_unused"
 	)
 	expect_error(ame_als(d$Y, family = "poisson", R = 0, verbose = FALSE, prior = list(s20 = -1)), "positive scalar")
 })

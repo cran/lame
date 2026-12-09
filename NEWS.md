@@ -1,3 +1,25 @@
+# lame 1.4.3
+
+* Performance improvements to the sampling loops.
+* Families `cbin` and `frn` are no longer supported.
+* `lame()` no longer takes `als_multistart`; use `multistart`.
+* Latent positions of bipartite fits now use the whole posterior instead of a
+  single draw, and their SDs are fixed (they were far too large for static
+  fits).
+* Fast binary fits (`ame_als()`, `lame_als()`) at rank above 0 keep a
+  multiplicative term they used to lose without notice. A fit that keeps fewer
+  dimensions than requested now says so with a warning.
+* Fast fits that used to stop (not converged, separated covariate, extreme
+  response scale) now return a fit with a warning, and are much faster on
+  bipartite data.
+* Fast fits with moving effects or positions report persistence and scale as estimates only when the data carry enough signal to determine them.
+* The sampler's prior on the dyadic correlation is flat. A chain that has not
+  settled after its extensions is returned with a warning instead of an error.
+* Symmetric models use a node covariate once, whether it is passed as `Xrow`
+  or `Xcol`.
+* `uv_plot()` can show more than two dimensions and handles large bipartite
+  networks.
+
 # lame 1.4.2
 
 * Fast fits (`ame_als()`, `lame_als()`, `method = "als"`) now give a standard

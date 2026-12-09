@@ -12,9 +12,9 @@
 
 <meta name="author" content="Cassy Dorff, Shahryar Minhas, and Tosin Salau" />
 
-<meta name="date" content="2026-11-17" />
+<meta name="date" content="2026-12-09" />
 
-<title>Fast (MCMC-free) AME Estimation</title>
+<title>Fast estimation</title>
 
 <script>// Pandoc 2.9 adds attributes on both header and div. We remove the former (to
 // be compatible with the behavior of Pandoc < 2.8).
@@ -338,583 +338,313 @@ code > span.er { color: #a61717; background-color: #e3d2d2; }
 
 
 
-<h1 class="title toc-ignore">Fast (MCMC-free) AME Estimation</h1>
+<h1 class="title toc-ignore">Fast estimation</h1>
 <h4 class="author">Cassy Dorff, Shahryar Minhas, and Tosin Salau</h4>
-<h4 class="date">2026-11-17</h4>
+<h4 class="date">2026-12-09</h4>
 
 
 <div id="TOC">
 <ul>
-<li><a href="#what-the-fast-route-gives" id="toc-what-the-fast-route-gives">What the fast route gives</a></li>
-<li><a href="#agreement-with-the-sampler-on-the-shipped-data" id="toc-agreement-with-the-sampler-on-the-shipped-data">Agreement with
-the sampler on the shipped data</a></li>
-<li><a href="#a-first-fit" id="toc-a-first-fit">A first fit</a></li>
-<li><a href="#sparse-and-dense-binary-networks" id="toc-sparse-and-dense-binary-networks">Sparse and dense binary
-networks</a></li>
+<li><a href="#what-the-fast-route-is" id="toc-what-the-fast-route-is">What the fast route is</a></li>
+<li><a href="#a-rank-2-fit" id="toc-a-rank-2-fit">A rank-2 fit</a></li>
 <li><a href="#choosing-the-rank" id="toc-choosing-the-rank">Choosing the
 rank</a></li>
-<li><a href="#binary-and-count-networks" id="toc-binary-and-count-networks">Binary and count networks</a></li>
-<li><a href="#uncertainty" id="toc-uncertainty">Uncertainty</a></li>
-<li><a href="#from-a-fast-fit-to-a-posterior" id="toc-from-a-fast-fit-to-a-posterior">From a fast fit to a
-posterior</a></li>
-<li><a href="#panels-and-dynamic-effects" id="toc-panels-and-dynamic-effects">Panels and dynamic effects</a></li>
-<li><a href="#what-each-route-covers" id="toc-what-each-route-covers">What each route covers</a></li>
+<li><a href="#bootstrap-standard-errors" id="toc-bootstrap-standard-errors">Bootstrap standard errors</a></li>
+<li><a href="#panels-and-outcome-types" id="toc-panels-and-outcome-types">Panels and outcome types</a></li>
 </ul>
 </div>
 
-<div id="what-the-fast-route-gives" class="section level2">
-<h2>What the fast route gives</h2>
-<p><code>ame()</code> and <code>lame()</code> fit AME models by MCMC.
-The package also fits the same model</p>
-<p>z_ij = mu + beta’x_ij + a_i + b_j + u_i’v_j + e_ij</p>
-<p>without sampling, in seconds:</p>
-<ul>
-<li><code>ame_als()</code> for one network, or
-<code>ame(..., method = &quot;als&quot;)</code></li>
-<li><code>lame_als()</code> for a panel, or
-<code>lame(..., method = &quot;als&quot;)</code></li>
-<li><code>ame_als_bootstrap()</code> for bootstrap intervals</li>
-</ul>
-<p>The fast fit is the empirical-Bayes estimate of the model the
-samplers draw from. The sender and receiver effects and the latent
-positions keep the samplers’ Gaussian priors, the variance components
-are estimated from the data, and every estimate comes with a standard
-error: the coefficients, the variance components, the sender and
-receiver effects, and the latent positions and product. The result works
-with <code>coef()</code>, <code>confint()</code>,
-<code>summary()</code>, <code>fitted()</code>, <code>predict()</code>,
-<code>simulate()</code>, <code>latent_positions()</code>,
-<code>ab_plot()</code>, <code>uv_plot()</code> and
-<code>gof_plot()</code>.</p>
-<p>Use it to compare specifications and ranks, to fit large networks,
-and to start a sampler at the answer.</p>
+<div id="what-the-fast-route-is" class="section level2">
+<h2>What the fast route is</h2>
+<p><code>ame()</code> and <code>lame()</code> fit additive and
+multiplicative effects models with a sampler. <code>ame_als()</code> and
+<code>lame_als()</code> fit the same model without sampling: they
+estimate it by alternating fits and give standard errors from the fitted
+model, in seconds and without draws.</p>
+<p>The examples use <code>IR90s</code>, log exports among the 30
+countries with the largest GDP in 1990, with country and country-pair
+covariates.</p>
+<div class="sourceCode" id="cb1"><pre class="sourceCode r"><code class="sourceCode r"><span id="cb1-1"><a href="#cb1-1" tabindex="-1"></a><span class="fu">data</span>(IR90s)</span>
+<span id="cb1-2"><a href="#cb1-2" tabindex="-1"></a>top <span class="ot">&lt;-</span> <span class="fu">order</span>(<span class="sc">-</span>IR90s<span class="sc">$</span>nodevars[, <span class="st">&quot;gdp&quot;</span>])[<span class="dv">1</span><span class="sc">:</span><span class="dv">30</span>]</span>
+<span id="cb1-3"><a href="#cb1-3" tabindex="-1"></a>Y <span class="ot">&lt;-</span> <span class="fu">log</span>(IR90s<span class="sc">$</span>dyadvars[top, top, <span class="st">&quot;exports&quot;</span>] <span class="sc">+</span> <span class="dv">1</span>)</span>
+<span id="cb1-4"><a href="#cb1-4" tabindex="-1"></a><span class="fu">diag</span>(Y) <span class="ot">&lt;-</span> <span class="cn">NA</span></span>
+<span id="cb1-5"><a href="#cb1-5" tabindex="-1"></a>node <span class="ot">&lt;-</span> IR90s<span class="sc">$</span>nodevars[top, ]</span>
+<span id="cb1-6"><a href="#cb1-6" tabindex="-1"></a>X_node <span class="ot">&lt;-</span> <span class="fu">cbind</span>(</span>
+<span id="cb1-7"><a href="#cb1-7" tabindex="-1"></a>    <span class="st">`</span><span class="at">Log population</span><span class="st">`</span> <span class="ot">=</span> <span class="fu">log</span>(node[, <span class="st">&quot;pop&quot;</span>]),</span>
+<span id="cb1-8"><a href="#cb1-8" tabindex="-1"></a>    <span class="st">`</span><span class="at">Log GDP</span><span class="st">`</span> <span class="ot">=</span> <span class="fu">log</span>(node[, <span class="st">&quot;gdp&quot;</span>]),</span>
+<span id="cb1-9"><a href="#cb1-9" tabindex="-1"></a>    <span class="at">Polity =</span> node[, <span class="st">&quot;polity&quot;</span>]</span>
+<span id="cb1-10"><a href="#cb1-10" tabindex="-1"></a>)</span>
+<span id="cb1-11"><a href="#cb1-11" tabindex="-1"></a>dyad <span class="ot">&lt;-</span> IR90s<span class="sc">$</span>dyadvars[top, top, ]</span>
+<span id="cb1-12"><a href="#cb1-12" tabindex="-1"></a>X_dyad <span class="ot">&lt;-</span> <span class="fu">array</span>(</span>
+<span id="cb1-13"><a href="#cb1-13" tabindex="-1"></a>    <span class="cn">NA</span>,</span>
+<span id="cb1-14"><a href="#cb1-14" tabindex="-1"></a>    <span class="fu">c</span>(<span class="dv">30</span>, <span class="dv">30</span>, <span class="dv">4</span>),</span>
+<span id="cb1-15"><a href="#cb1-15" tabindex="-1"></a>    <span class="at">dimnames =</span> <span class="fu">list</span>(</span>
+<span id="cb1-16"><a href="#cb1-16" tabindex="-1"></a>        <span class="fu">rownames</span>(Y),</span>
+<span id="cb1-17"><a href="#cb1-17" tabindex="-1"></a>        <span class="fu">colnames</span>(Y),</span>
+<span id="cb1-18"><a href="#cb1-18" tabindex="-1"></a>        <span class="fu">c</span>(<span class="st">&quot;Conflicts&quot;</span>, <span class="st">&quot;Log distance&quot;</span>, <span class="st">&quot;Shared IGOs&quot;</span>, <span class="st">&quot;Polity interaction (per 100)&quot;</span>)</span>
+<span id="cb1-19"><a href="#cb1-19" tabindex="-1"></a>    )</span>
+<span id="cb1-20"><a href="#cb1-20" tabindex="-1"></a>)</span>
+<span id="cb1-21"><a href="#cb1-21" tabindex="-1"></a>X_dyad[, , <span class="dv">1</span>] <span class="ot">&lt;-</span> dyad[, , <span class="st">&quot;conflicts&quot;</span>]</span>
+<span id="cb1-22"><a href="#cb1-22" tabindex="-1"></a>X_dyad[, , <span class="dv">2</span>] <span class="ot">&lt;-</span> <span class="fu">log</span>(dyad[, , <span class="st">&quot;distance&quot;</span>])</span>
+<span id="cb1-23"><a href="#cb1-23" tabindex="-1"></a>X_dyad[, , <span class="dv">3</span>] <span class="ot">&lt;-</span> dyad[, , <span class="st">&quot;shared_igos&quot;</span>]</span>
+<span id="cb1-24"><a href="#cb1-24" tabindex="-1"></a>X_dyad[, , <span class="dv">4</span>] <span class="ot">&lt;-</span> dyad[, , <span class="st">&quot;polity_int&quot;</span>] <span class="sc">/</span> <span class="dv">100</span></span></code></pre></div>
 </div>
-<div id="agreement-with-the-sampler-on-the-shipped-data" class="section level2">
-<h2>Agreement with the sampler on the shipped data</h2>
-<p>The table sets the fast fit beside the default <code>ame()</code> or
-<code>lame()</code> call on three shipped data sets, each with two
-latent dimensions. The coefficient gap is the largest difference between
-the two sets of coefficients, in posterior standard deviations. The
-standard-error ratio divides the fast fit’s standard errors by those
-posterior standard deviations. The last column is the rank correlation
-of the two sets of fitted values. Times are seconds on the same
-machine.</p>
-<table style="width:100%;">
-<colgroup>
-<col width="8%" />
-<col width="13%" />
-<col width="12%" />
-<col width="23%" />
-<col width="13%" />
-<col width="27%" />
-</colgroup>
-<thead>
-<tr class="header">
-<th>Data</th>
-<th align="right">Fast fit</th>
-<th align="right">Sampler</th>
-<th align="right">Coefficient gap</th>
-<th align="right">SE ratio</th>
-<th align="right">Fitted correlation</th>
-</tr>
-</thead>
-<tbody>
-<tr class="odd">
-<td><code>IR90s</code> log exports, normal</td>
-<td align="right">15.3</td>
-<td align="right">168.9</td>
-<td align="right">0.13</td>
-<td align="right">1.00</td>
-<td align="right">1.000</td>
-</tr>
-<tr class="even">
-<td><code>YX_bin_list</code>, binary panel</td>
-<td align="right">1.6</td>
-<td align="right">720.9</td>
-<td align="right">0.07</td>
-<td align="right">1.03</td>
-<td align="right">1.000</td>
-</tr>
-<tr class="odd">
-<td><code>comtrade</code>, normal panel with
-<code>dynamic_uv</code></td>
-<td align="right">15.8</td>
-<td align="right">254.4</td>
-<td align="right">0.23</td>
-<td align="right">0.88</td>
-<td align="right">0.989</td>
-</tr>
-</tbody>
-</table>
-<p>On simulated data the picture is the same. Across 44 normal networks
-(directed, symmetric and bipartite, ranks 0 to 3) the intercept was
-within 0.07 and the slopes within 0.09 posterior standard deviations of
-a long sampler run, with standard errors 0.97 to 1.05 times the
-posterior standard deviations. Across 1,000 simulated normal panels the
-95 percent intervals of the dyadic slope covered the generating value in
-94.3 percent. <code>?ame_als</code> reports the larger simulations.</p>
-</div>
-<div id="a-first-fit" class="section level2">
-<h2>A first fit</h2>
-<div class="sourceCode" id="cb1"><pre class="sourceCode r"><code class="sourceCode r"><span id="cb1-1"><a href="#cb1-1" tabindex="-1"></a><span class="fu">set.seed</span>(<span class="dv">1</span>)</span>
-<span id="cb1-2"><a href="#cb1-2" tabindex="-1"></a>n <span class="ot">&lt;-</span> <span class="dv">40</span></span>
-<span id="cb1-3"><a href="#cb1-3" tabindex="-1"></a>a <span class="ot">&lt;-</span> <span class="fu">rnorm</span>(n, <span class="dv">0</span>, <span class="fl">0.5</span>); b <span class="ot">&lt;-</span> <span class="fu">rnorm</span>(n, <span class="dv">0</span>, <span class="fl">0.5</span>)</span>
-<span id="cb1-4"><a href="#cb1-4" tabindex="-1"></a>u <span class="ot">&lt;-</span> <span class="fu">rnorm</span>(n, <span class="dv">0</span>, <span class="fl">0.8</span>); v <span class="ot">&lt;-</span> <span class="fu">rnorm</span>(n, <span class="dv">0</span>, <span class="fl">0.8</span>) <span class="co"># a rank-one latent term</span></span>
-<span id="cb1-5"><a href="#cb1-5" tabindex="-1"></a>Xd <span class="ot">&lt;-</span> <span class="fu">matrix</span>(<span class="fu">rnorm</span>(n <span class="sc">*</span> n), n, n)</span>
-<span id="cb1-6"><a href="#cb1-6" tabindex="-1"></a>Y <span class="ot">&lt;-</span> <span class="fl">0.5</span> <span class="sc">+</span> <span class="fl">0.8</span> <span class="sc">*</span> Xd <span class="sc">+</span> <span class="fu">outer</span>(a, b, <span class="st">&quot;+&quot;</span>) <span class="sc">+</span> <span class="fu">tcrossprod</span>(u, v) <span class="sc">+</span> <span class="fu">matrix</span>(<span class="fu">rnorm</span>(n <span class="sc">*</span> n), n, n)</span>
-<span id="cb1-7"><a href="#cb1-7" tabindex="-1"></a><span class="fu">diag</span>(Y) <span class="ot">&lt;-</span> <span class="cn">NA</span></span>
-<span id="cb1-8"><a href="#cb1-8" tabindex="-1"></a></span>
-<span id="cb1-9"><a href="#cb1-9" tabindex="-1"></a>fit <span class="ot">&lt;-</span> <span class="fu">ame_als</span>(Y, <span class="at">Xdyad =</span> Xd, <span class="at">R =</span> <span class="dv">1</span>, <span class="at">family =</span> <span class="st">&quot;normal&quot;</span>, <span class="at">verbose =</span> <span class="cn">FALSE</span>)</span>
-<span id="cb1-10"><a href="#cb1-10" tabindex="-1"></a>fit</span>
-<span id="cb1-11"><a href="#cb1-11" tabindex="-1"></a><span class="co">#&gt; AME fit via iterative block coordinate descent (fast, MCMC-free)</span></span>
-<span id="cb1-12"><a href="#cb1-12" tabindex="-1"></a><span class="co">#&gt; Family: normal | Mode: unipartite | R = 1</span></span>
-<span id="cb1-13"><a href="#cb1-13" tabindex="-1"></a><span class="co">#&gt; Network: 40 x 40, 1 time slice</span></span>
-<span id="cb1-14"><a href="#cb1-14" tabindex="-1"></a><span class="co">#&gt; Converged: TRUE in 9 iterations</span></span>
-<span id="cb1-15"><a href="#cb1-15" tabindex="-1"></a><span class="co">#&gt; Estimator: empirical Bayes (exact Gaussian cell with the variance of the noise</span></span>
-<span id="cb1-16"><a href="#cb1-16" tabindex="-1"></a><span class="co">#&gt; by EM, Gaussian prior on the actor effects, covariance by EM, variational</span></span>
-<span id="cb1-17"><a href="#cb1-17" tabindex="-1"></a><span class="co">#&gt; posterior of the effects and factors, coefficients and scales by empirical</span></span>
-<span id="cb1-18"><a href="#cb1-18" tabindex="-1"></a><span class="co">#&gt; Bayes)</span></span>
-<span id="cb1-19"><a href="#cb1-19" tabindex="-1"></a><span class="co">#&gt; </span></span>
-<span id="cb1-20"><a href="#cb1-20" tabindex="-1"></a><span class="co">#&gt; Coefficients:</span></span>
-<span id="cb1-21"><a href="#cb1-21" tabindex="-1"></a><span class="co">#&gt; intercept   Xd_dyad </span></span>
-<span id="cb1-22"><a href="#cb1-22" tabindex="-1"></a><span class="co">#&gt;    0.6096    0.7947 </span></span>
-<span id="cb1-23"><a href="#cb1-23" tabindex="-1"></a><span class="co">#&gt; </span></span>
-<span id="cb1-24"><a href="#cb1-24" tabindex="-1"></a><span class="co">#&gt; Variance components:</span></span>
-<span id="cb1-25"><a href="#cb1-25" tabindex="-1"></a><span class="co">#&gt;     Estimate Std.Error CI 2.5% CI 97.5%</span></span>
-<span id="cb1-26"><a href="#cb1-26" tabindex="-1"></a><span class="co">#&gt; va    0.2032    0.0521  0.1190   0.3250</span></span>
-<span id="cb1-27"><a href="#cb1-27" tabindex="-1"></a><span class="co">#&gt; cab   0.0337    0.0369 -0.0389   0.1160</span></span>
-<span id="cb1-28"><a href="#cb1-28" tabindex="-1"></a><span class="co">#&gt; vb    0.1987    0.0509  0.1164   0.3177</span></span>
-<span id="cb1-29"><a href="#cb1-29" tabindex="-1"></a><span class="co">#&gt; rho   0.0179    0.0372 -0.0550   0.0906</span></span>
-<span id="cb1-30"><a href="#cb1-30" tabindex="-1"></a><span class="co">#&gt; ve    1.0955    0.0410  1.0179   1.1789</span></span>
-<span id="cb1-31"><a href="#cb1-31" tabindex="-1"></a><span class="co">#&gt; </span></span>
-<span id="cb1-32"><a href="#cb1-32" tabindex="-1"></a><span class="co">#&gt; va/vb: variances of the sender/receiver effects | cab: their covariance | rho:</span></span>
-<span id="cb1-33"><a href="#cb1-33" tabindex="-1"></a><span class="co">#&gt; dyadic residual reciprocity | ve: residual variance.</span></span>
-<span id="cb1-34"><a href="#cb1-34" tabindex="-1"></a><span class="co">#&gt; va, cab and vb are the fitted covariance of the actor effects (the model&#39;s</span></span>
-<span id="cb1-35"><a href="#cb1-35" tabindex="-1"></a><span class="co">#&gt; random-effect variances). The intercept, a and b carry the grand, row and</span></span>
-<span id="cb1-36"><a href="#cb1-36" tabindex="-1"></a><span class="co">#&gt; column means of the latent product, as ame() reports them; fit$eb$population</span></span>
-<span id="cb1-37"><a href="#cb1-37" tabindex="-1"></a><span class="co">#&gt; keeps the population intercept.</span></span>
-<span id="cb1-38"><a href="#cb1-38" tabindex="-1"></a><span class="co">#&gt; </span></span>
-<span id="cb1-39"><a href="#cb1-39" tabindex="-1"></a><span class="co">#&gt; Laplace standard errors (penalised Fisher information, empirical-Bayes</span></span>
-<span id="cb1-40"><a href="#cb1-40" tabindex="-1"></a><span class="co">#&gt; actor-effect prior):</span></span>
-<span id="cb1-41"><a href="#cb1-41" tabindex="-1"></a><span class="co">#&gt; intercept   Xd_dyad </span></span>
-<span id="cb1-42"><a href="#cb1-42" tabindex="-1"></a><span class="co">#&gt;    0.1116    0.0264 </span></span>
-<span id="cb1-43"><a href="#cb1-43" tabindex="-1"></a><span class="co">#&gt; Posterior sds of the reported actor effects, positions and product cells (delta</span></span>
-<span id="cb1-44"><a href="#cb1-44" tabindex="-1"></a><span class="co">#&gt; method under the joint Laplace covariance): `fit$a_sd`, `fit$b_sd`, `fit$U_sd`,</span></span>
-<span id="cb1-45"><a href="#cb1-45" tabindex="-1"></a><span class="co">#&gt; `fit$V_sd`, `fit$UVPM_sd`; `latent_positions()` reports them as `posterior_sd`.</span></span></code></pre></div>
-<p>The estimates and their 95 percent intervals, beside the values that
-generated the data:</p>
-<div class="sourceCode" id="cb2"><pre class="sourceCode r"><code class="sourceCode r"><span id="cb2-1"><a href="#cb2-1" tabindex="-1"></a><span class="fu">round</span>(<span class="fu">cbind</span>(<span class="at">truth =</span> <span class="fu">c</span>(<span class="fl">0.5</span>, <span class="fl">0.8</span>), <span class="at">estimate =</span> <span class="fu">coef</span>(fit), <span class="fu">confint</span>(fit)), <span class="dv">3</span>)</span>
-<span id="cb2-2"><a href="#cb2-2" tabindex="-1"></a><span class="co">#&gt;           truth estimate  2.5% 97.5%</span></span>
-<span id="cb2-3"><a href="#cb2-3" tabindex="-1"></a><span class="co">#&gt; intercept   0.5    0.610 0.391 0.828</span></span>
-<span id="cb2-4"><a href="#cb2-4" tabindex="-1"></a><span class="co">#&gt; Xd_dyad     0.8    0.795 0.743 0.847</span></span>
-<span id="cb2-5"><a href="#cb2-5" tabindex="-1"></a><span class="fu">round</span>(fit<span class="sc">$</span>VC, <span class="dv">3</span>)</span>
-<span id="cb2-6"><a href="#cb2-6" tabindex="-1"></a><span class="co">#&gt;    va   cab    vb   rho    ve </span></span>
-<span id="cb2-7"><a href="#cb2-7" tabindex="-1"></a><span class="co">#&gt; 0.203 0.034 0.199 0.018 1.095</span></span></code></pre></div>
-<p><code>va</code> and <code>vb</code> are the variances of the sender
-and receiver effects (0.25 in the simulation), <code>cab</code> their
-covariance, <code>rho</code> the dyadic correlation and <code>ve</code>
-the noise variance (1 in the simulation).</p>
-</div>
-<div id="sparse-and-dense-binary-networks" class="section level2">
-<h2>Sparse and dense binary networks</h2>
-<p>The density of a binary network is the share of its observed cells
-that are ties, with the diagonal of a one-mode network left out and the
-periods of a panel pooled. Outside densities of 0.2 to 0.8 the fast
-route pulls slopes toward zero, biases the intercept and gives intervals
-that cover less often than stated, so a fast fit there comes with a
-warning. For such networks the sampler, <code>ame()</code> or
-<code>lame()</code>, is the better choice.</p>
+<div id="a-rank-2-fit" class="section level2">
+<h2>A rank-2 fit</h2>
+<p><code>R = 2</code> gives each country two latent positions. The
+country covariates enter as <code>Xrow</code> for exporters and
+<code>Xcol</code> for importers.</p>
+<div class="sourceCode" id="cb2"><pre class="sourceCode r"><code class="sourceCode r"><span id="cb2-1"><a href="#cb2-1" tabindex="-1"></a>t_fast <span class="ot">&lt;-</span> <span class="fu">system.time</span>(</span>
+<span id="cb2-2"><a href="#cb2-2" tabindex="-1"></a>    fit <span class="ot">&lt;-</span> <span class="fu">ame_als</span>(</span>
+<span id="cb2-3"><a href="#cb2-3" tabindex="-1"></a>        Y,</span>
+<span id="cb2-4"><a href="#cb2-4" tabindex="-1"></a>        <span class="at">Xdyad =</span> X_dyad,</span>
+<span id="cb2-5"><a href="#cb2-5" tabindex="-1"></a>        <span class="at">Xrow =</span> X_node,</span>
+<span id="cb2-6"><a href="#cb2-6" tabindex="-1"></a>        <span class="at">Xcol =</span> X_node,</span>
+<span id="cb2-7"><a href="#cb2-7" tabindex="-1"></a>        <span class="at">R =</span> <span class="dv">2</span>,</span>
+<span id="cb2-8"><a href="#cb2-8" tabindex="-1"></a>        <span class="at">family =</span> <span class="st">&quot;normal&quot;</span>,</span>
+<span id="cb2-9"><a href="#cb2-9" tabindex="-1"></a>        <span class="at">verbose =</span> <span class="cn">FALSE</span>,</span>
+<span id="cb2-10"><a href="#cb2-10" tabindex="-1"></a>        <span class="at">seed =</span> <span class="dv">1</span></span>
+<span id="cb2-11"><a href="#cb2-11" tabindex="-1"></a>    )</span>
+<span id="cb2-12"><a href="#cb2-12" tabindex="-1"></a>)[[<span class="st">&quot;elapsed&quot;</span>]]</span>
+<span id="cb2-13"><a href="#cb2-13" tabindex="-1"></a><span class="fu">summary</span>(fit)</span>
+<span id="cb2-14"><a href="#cb2-14" tabindex="-1"></a><span class="co">#&gt; </span></span>
+<span id="cb2-15"><a href="#cb2-15" tabindex="-1"></a><span class="co">#&gt; ── AME exploration summary ──</span></span>
+<span id="cb2-16"><a href="#cb2-16" tabindex="-1"></a><span class="co">#&gt; </span></span>
+<span id="cb2-17"><a href="#cb2-17" tabindex="-1"></a><span class="co">#&gt; Algorithm: iterative block coordinate descent (Hoff &amp; Minhas SIR estimator)</span></span>
+<span id="cb2-18"><a href="#cb2-18" tabindex="-1"></a><span class="co">#&gt; Family: normal | Mode: unipartite | R = 2</span></span>
+<span id="cb2-19"><a href="#cb2-19" tabindex="-1"></a><span class="co">#&gt; Network: 30 x 30, 1 time slice, 10 covariates</span></span>
+<span id="cb2-20"><a href="#cb2-20" tabindex="-1"></a><span class="co">#&gt; Converged: TRUE (27 iterations); deviance = 19.6318 (optimiser objective</span></span>
+<span id="cb2-21"><a href="#cb2-21" tabindex="-1"></a><span class="co">#&gt; 278.1799)</span></span>
+<span id="cb2-22"><a href="#cb2-22" tabindex="-1"></a><span class="co">#&gt; • Latent dimensions: 86%, 14% of the latent product</span></span>
+<span id="cb2-23"><a href="#cb2-23" tabindex="-1"></a><span class="co">#&gt; Estimator: empirical Bayes (exact Gaussian cell with the variance of the noise</span></span>
+<span id="cb2-24"><a href="#cb2-24" tabindex="-1"></a><span class="co">#&gt; by EM, Gaussian prior on the actor effects, covariance by EM, variational</span></span>
+<span id="cb2-25"><a href="#cb2-25" tabindex="-1"></a><span class="co">#&gt; posterior of the effects and factors, coefficients and scales by empirical</span></span>
+<span id="cb2-26"><a href="#cb2-26" tabindex="-1"></a><span class="co">#&gt; Bayes)</span></span>
+<span id="cb2-27"><a href="#cb2-27" tabindex="-1"></a><span class="co">#&gt; ────────────────────────────────────────────────────────────────────────────────</span></span>
+<span id="cb2-28"><a href="#cb2-28" tabindex="-1"></a><span class="co">#&gt; Regression coefficients</span></span>
+<span id="cb2-29"><a href="#cb2-29" tabindex="-1"></a><span class="co">#&gt;                                   Estimate Std.Error CI 2.5% CI 97.5%</span></span>
+<span id="cb2-30"><a href="#cb2-30" tabindex="-1"></a><span class="co">#&gt; intercept                          -4.1625    0.7203 -5.5742  -2.7508</span></span>
+<span id="cb2-31"><a href="#cb2-31" tabindex="-1"></a><span class="co">#&gt; Conflicts_dyad                     -0.0315    0.0374 -0.1049   0.0418</span></span>
+<span id="cb2-32"><a href="#cb2-32" tabindex="-1"></a><span class="co">#&gt; Log distance_dyad                  -0.2828    0.0293 -0.3402  -0.2253</span></span>
+<span id="cb2-33"><a href="#cb2-33" tabindex="-1"></a><span class="co">#&gt; Shared IGOs_dyad                    0.0151    0.0021  0.0109   0.0193</span></span>
+<span id="cb2-34"><a href="#cb2-34" tabindex="-1"></a><span class="co">#&gt; Polity interaction (per 100)_dyad  -0.1318    0.0413 -0.2128  -0.0507</span></span>
+<span id="cb2-35"><a href="#cb2-35" tabindex="-1"></a><span class="co">#&gt; Log population_row                 -0.2632    0.0751 -0.4103  -0.1160</span></span>
+<span id="cb2-36"><a href="#cb2-36" tabindex="-1"></a><span class="co">#&gt; Log GDP_row                         0.5623    0.0893  0.3872   0.7374</span></span>
+<span id="cb2-37"><a href="#cb2-37" tabindex="-1"></a><span class="co">#&gt; Polity_row                         -0.0080    0.0117 -0.0309   0.0148</span></span>
+<span id="cb2-38"><a href="#cb2-38" tabindex="-1"></a><span class="co">#&gt; Log population_col                 -0.2300    0.0711 -0.3694  -0.0906</span></span>
+<span id="cb2-39"><a href="#cb2-39" tabindex="-1"></a><span class="co">#&gt; Log GDP_col                         0.5244    0.0857  0.3565   0.6923</span></span>
+<span id="cb2-40"><a href="#cb2-40" tabindex="-1"></a><span class="co">#&gt; Polity_col                          0.0007    0.0110 -0.0208   0.0222</span></span>
+<span id="cb2-41"><a href="#cb2-41" tabindex="-1"></a><span class="co">#&gt; </span></span>
+<span id="cb2-42"><a href="#cb2-42" tabindex="-1"></a><span class="co">#&gt; Variance components</span></span>
+<span id="cb2-43"><a href="#cb2-43" tabindex="-1"></a><span class="co">#&gt;     Estimate Std.Error CI 2.5% CI 97.5%</span></span>
+<span id="cb2-44"><a href="#cb2-44" tabindex="-1"></a><span class="co">#&gt; va    0.0880    0.0247  0.0488   0.1467</span></span>
+<span id="cb2-45"><a href="#cb2-45" tabindex="-1"></a><span class="co">#&gt; cab   0.0689    0.0214  0.0340   0.0829</span></span>
+<span id="cb2-46"><a href="#cb2-46" tabindex="-1"></a><span class="co">#&gt; vb    0.0781    0.0220  0.0432   0.1304</span></span>
+<span id="cb2-47"><a href="#cb2-47" tabindex="-1"></a><span class="co">#&gt; rho   0.7025    0.0241  0.6521   0.7467</span></span>
+<span id="cb2-48"><a href="#cb2-48" tabindex="-1"></a><span class="co">#&gt; ve    0.0612    0.0035  0.0546   0.0685</span></span>
+<span id="cb2-49"><a href="#cb2-49" tabindex="-1"></a><span class="co">#&gt; va/vb: variances of the sender/receiver effects | cab: their covariance | rho:</span></span>
+<span id="cb2-50"><a href="#cb2-50" tabindex="-1"></a><span class="co">#&gt; dyadic residual reciprocity | ve: residual variance.</span></span>
+<span id="cb2-51"><a href="#cb2-51" tabindex="-1"></a><span class="co">#&gt; va, cab and vb are the fitted covariance of the actor effects (the model&#39;s</span></span>
+<span id="cb2-52"><a href="#cb2-52" tabindex="-1"></a><span class="co">#&gt; random-effect variances). The intercept, a and b carry the grand, row and</span></span>
+<span id="cb2-53"><a href="#cb2-53" tabindex="-1"></a><span class="co">#&gt; column means of the latent product, as ame() reports them; fit$eb$population</span></span>
+<span id="cb2-54"><a href="#cb2-54" tabindex="-1"></a><span class="co">#&gt; keeps the population intercept.</span></span>
+<span id="cb2-55"><a href="#cb2-55" tabindex="-1"></a><span class="co">#&gt; ────────────────────────────────────────────────────────────────────────────────</span></span>
+<span id="cb2-56"><a href="#cb2-56" tabindex="-1"></a><span class="co">#&gt; Empirical-Bayes estimate (normal family): the posterior means of the actor</span></span>
+<span id="cb2-57"><a href="#cb2-57" tabindex="-1"></a><span class="co">#&gt; effects and the latent factors (a Gaussian variational posterior), the</span></span>
+<span id="cb2-58"><a href="#cb2-58" tabindex="-1"></a><span class="co">#&gt; coefficients, the variance of the noise and the variance components by</span></span>
+<span id="cb2-59"><a href="#cb2-59" tabindex="-1"></a><span class="co">#&gt; empirical Bayes; the two cells of a dyad are a bivariate normal pair with the</span></span>
+<span id="cb2-60"><a href="#cb2-60" tabindex="-1"></a><span class="co">#&gt; dyadic correlation rho. For posterior summaries use ame()/lame() (MCMC).</span></span>
+<span id="cb2-61"><a href="#cb2-61" tabindex="-1"></a><span class="co">#&gt; Standard errors: Laplace approximation (penalised Fisher information),</span></span>
+<span id="cb2-62"><a href="#cb2-62" tabindex="-1"></a><span class="co">#&gt; conditional on the variance components; intervals are Wald +/- 1.96 se.</span></span>
+<span id="cb2-63"><a href="#cb2-63" tabindex="-1"></a><span class="co">#&gt; Variance components: the inverse Fisher information of the marginal likelihood</span></span>
+<span id="cb2-64"><a href="#cb2-64" tabindex="-1"></a><span class="co">#&gt; with the effects integrated out for va, cab and vb, the inverse-gamma posterior</span></span>
+<span id="cb2-65"><a href="#cb2-65" tabindex="-1"></a><span class="co">#&gt; less the effective number of mean parameters (normal) or the</span></span>
+<span id="cb2-66"><a href="#cb2-66" tabindex="-1"></a><span class="co">#&gt; marginal-likelihood profile (counts) for ve, the pair likelihood for rho;</span></span>
+<span id="cb2-67"><a href="#cb2-67" tabindex="-1"></a><span class="co">#&gt; intervals on the log scale for variances (va and vb centred at the lognormal</span></span>
+<span id="cb2-68"><a href="#cb2-68" tabindex="-1"></a><span class="co">#&gt; median of their posterior mean), the Fisher z scale for rho and score-type,</span></span>
+<span id="cb2-69"><a href="#cb2-69" tabindex="-1"></a><span class="co">#&gt; inside its bound, for cab.</span></span>
+<span id="cb2-70"><a href="#cb2-70" tabindex="-1"></a><span class="co">#&gt; Posterior sds of the reported actor effects, positions and product cells (delta</span></span>
+<span id="cb2-71"><a href="#cb2-71" tabindex="-1"></a><span class="co">#&gt; method under the joint Laplace covariance): `fit$a_sd`, `fit$b_sd`, `fit$U_sd`,</span></span>
+<span id="cb2-72"><a href="#cb2-72" tabindex="-1"></a><span class="co">#&gt; `fit$V_sd`, `fit$UVPM_sd`; `latent_positions()` reports them as `posterior_sd`.</span></span></code></pre></div>
+<p>The fit took 1.2 seconds. The coefficient table gives each estimate
+with its standard error and 95% interval. Exports fall with distance and
+rise with the GDP of the exporter and of the importer.
+<code>coef()</code>, <code>vcov()</code> and <code>confint()</code>
+return the estimates, their covariance matrix and the intervals.</p>
 </div>
 <div id="choosing-the-rank" class="section level2">
 <h2>Choosing the rank</h2>
-<p>Each fast fit reports <code>fit$eb$log_marginal</code>, the Laplace
-approximation to the log marginal likelihood with the effects and the
-positions integrated out. Unlike the deviance, it does not improve with
-every added dimension. The rank with the largest value is the one the
-data support, and the difference between two ranks is an approximate log
-Bayes factor. Fitting four ranks takes a few seconds:</p>
-<div class="sourceCode" id="cb3"><pre class="sourceCode r"><code class="sourceCode r"><span id="cb3-1"><a href="#cb3-1" tabindex="-1"></a>ev <span class="ot">&lt;-</span> <span class="fu">sapply</span>(</span>
-<span id="cb3-2"><a href="#cb3-2" tabindex="-1"></a>    <span class="dv">0</span><span class="sc">:</span><span class="dv">3</span>,</span>
-<span id="cb3-3"><a href="#cb3-3" tabindex="-1"></a>    <span class="cf">function</span>(r)</span>
-<span id="cb3-4"><a href="#cb3-4" tabindex="-1"></a>        <span class="fu">ame_als</span>(</span>
-<span id="cb3-5"><a href="#cb3-5" tabindex="-1"></a>            Y,</span>
-<span id="cb3-6"><a href="#cb3-6" tabindex="-1"></a>            <span class="at">Xdyad =</span> Xd,</span>
-<span id="cb3-7"><a href="#cb3-7" tabindex="-1"></a>            <span class="at">R =</span> r,</span>
-<span id="cb3-8"><a href="#cb3-8" tabindex="-1"></a>            <span class="at">family =</span> <span class="st">&quot;normal&quot;</span>,</span>
-<span id="cb3-9"><a href="#cb3-9" tabindex="-1"></a>            <span class="at">verbose =</span> <span class="cn">FALSE</span></span>
-<span id="cb3-10"><a href="#cb3-10" tabindex="-1"></a>        )<span class="sc">$</span>eb<span class="sc">$</span>log_marginal</span>
-<span id="cb3-11"><a href="#cb3-11" tabindex="-1"></a>)</span>
-<span id="cb3-12"><a href="#cb3-12" tabindex="-1"></a><span class="fu">data.frame</span>(<span class="at">R =</span> <span class="dv">0</span><span class="sc">:</span><span class="dv">3</span>, <span class="at">log_marginal =</span> <span class="fu">round</span>(ev <span class="sc">-</span> ev[<span class="dv">1</span>], <span class="dv">1</span>))</span>
-<span id="cb3-13"><a href="#cb3-13" tabindex="-1"></a><span class="co">#&gt;   R log_marginal</span></span>
-<span id="cb3-14"><a href="#cb3-14" tabindex="-1"></a><span class="co">#&gt; 1 0          0.0</span></span>
-<span id="cb3-15"><a href="#cb3-15" tabindex="-1"></a><span class="co">#&gt; 2 1         69.9</span></span>
-<span id="cb3-16"><a href="#cb3-16" tabindex="-1"></a><span class="co">#&gt; 3 2         54.5</span></span>
-<span id="cb3-17"><a href="#cb3-17" tabindex="-1"></a><span class="co">#&gt; 4 3         38.9</span></span></code></pre></div>
-<p>The data were generated with one latent dimension, and rank 1 has the
-largest value. In simulation the largest value named the generating rank
-in every normal network with at least 8 noise variances of signal per
-loading (252 networks).</p>
-<p>A fit also measures how much the data say about its latent product
-(<code>fit$eb$variational$information</code>). When that is too little
-to locate the positions well at the rank requested, the fit reports the
-positions and the product shrunken toward zero, with standard errors
-that carry the extra uncertainty, and prints a note suggesting a smaller
-rank. Static and dynamic fits do the same.</p>
-</div>
-<div id="binary-and-count-networks" class="section level2">
-<h2>Binary and count networks</h2>
-<p>Binary fits use the probit link and count fits the log link, so the
-coefficients are on the same scale as those of <code>ame()</code> and
-<code>lame()</code>. A directed fit models the dyadic correlation as the
-samplers do: the two cells of a dyad are one bivariate observation and
-<code>fit$VC[&quot;rho&quot;]</code> is their correlation. <code>fitted()</code>
-and <code>predict()</code> return probabilities for binary data and mean
-counts for count data.</p>
-<p>A count is <code>Poisson(exp(z))</code>, with <code>z</code> the
-linear predictor plus normal noise of variance <code>ve</code>, which
-the fit estimates. Because the actor effects have a prior, an actor with
-no counts keeps a finite effect. In this network one actor sends nothing
-and another receives nothing:</p>
-<div class="sourceCode" id="cb4"><pre class="sourceCode r"><code class="sourceCode r"><span id="cb4-1"><a href="#cb4-1" tabindex="-1"></a><span class="fu">set.seed</span>(<span class="dv">4</span>)</span>
-<span id="cb4-2"><a href="#cb4-2" tabindex="-1"></a>nc <span class="ot">&lt;-</span> <span class="dv">30</span></span>
-<span id="cb4-3"><a href="#cb4-3" tabindex="-1"></a>xc <span class="ot">&lt;-</span> <span class="fu">matrix</span>(<span class="fu">rnorm</span>(nc <span class="sc">*</span> nc), nc, nc)</span>
-<span id="cb4-4"><a href="#cb4-4" tabindex="-1"></a>ac <span class="ot">&lt;-</span> <span class="fu">rnorm</span>(nc, <span class="dv">0</span>, <span class="fl">0.7</span>); bc <span class="ot">&lt;-</span> <span class="fu">rnorm</span>(nc, <span class="dv">0</span>, <span class="fl">0.7</span>)</span>
-<span id="cb4-5"><a href="#cb4-5" tabindex="-1"></a>Yc <span class="ot">&lt;-</span> <span class="fu">matrix</span>(</span>
-<span id="cb4-6"><a href="#cb4-6" tabindex="-1"></a>    <span class="fu">rpois</span>(</span>
-<span id="cb4-7"><a href="#cb4-7" tabindex="-1"></a>        nc <span class="sc">*</span> nc,</span>
-<span id="cb4-8"><a href="#cb4-8" tabindex="-1"></a>        <span class="fu">exp</span>(</span>
-<span id="cb4-9"><a href="#cb4-9" tabindex="-1"></a>            <span class="sc">-</span><span class="fl">0.3</span> <span class="sc">+</span> <span class="fl">0.5</span> <span class="sc">*</span> xc <span class="sc">+</span> <span class="fu">outer</span>(ac, bc, <span class="st">&quot;+&quot;</span>) <span class="sc">+</span></span>
-<span id="cb4-10"><a href="#cb4-10" tabindex="-1"></a>                <span class="fu">rnorm</span>(nc <span class="sc">*</span> nc, <span class="dv">0</span>, <span class="fl">0.6</span>)</span>
-<span id="cb4-11"><a href="#cb4-11" tabindex="-1"></a>        )</span>
-<span id="cb4-12"><a href="#cb4-12" tabindex="-1"></a>    ),</span>
-<span id="cb4-13"><a href="#cb4-13" tabindex="-1"></a>    nc,</span>
-<span id="cb4-14"><a href="#cb4-14" tabindex="-1"></a>    nc</span>
-<span id="cb4-15"><a href="#cb4-15" tabindex="-1"></a>)</span>
-<span id="cb4-16"><a href="#cb4-16" tabindex="-1"></a><span class="co"># one actor sends no counts and another receives none</span></span>
-<span id="cb4-17"><a href="#cb4-17" tabindex="-1"></a>Yc[<span class="dv">2</span>, ] <span class="ot">&lt;-</span> <span class="dv">0</span>; Yc[, <span class="dv">5</span>] <span class="ot">&lt;-</span> <span class="dv">0</span></span>
-<span id="cb4-18"><a href="#cb4-18" tabindex="-1"></a><span class="fu">diag</span>(Yc) <span class="ot">&lt;-</span> <span class="cn">NA</span></span>
-<span id="cb4-19"><a href="#cb4-19" tabindex="-1"></a>fc <span class="ot">&lt;-</span> <span class="fu">ame_als</span>(Yc, <span class="at">Xdyad =</span> xc, <span class="at">R =</span> <span class="dv">0</span>, <span class="at">family =</span> <span class="st">&quot;poisson&quot;</span>, <span class="at">verbose =</span> <span class="cn">FALSE</span>)</span>
-<span id="cb4-20"><a href="#cb4-20" tabindex="-1"></a><span class="fu">round</span>(<span class="fu">cbind</span>(<span class="at">estimate =</span> <span class="fu">coef</span>(fc), <span class="fu">confint</span>(fc)), <span class="dv">3</span>)</span>
-<span id="cb4-21"><a href="#cb4-21" tabindex="-1"></a><span class="co">#&gt;           estimate   2.5%  97.5%</span></span>
-<span id="cb4-22"><a href="#cb4-22" tabindex="-1"></a><span class="co">#&gt; intercept   -0.637 -1.159 -0.116</span></span>
-<span id="cb4-23"><a href="#cb4-23" tabindex="-1"></a><span class="co">#&gt; xc_dyad      0.433  0.336  0.530</span></span>
-<span id="cb4-24"><a href="#cb4-24" tabindex="-1"></a><span class="fu">round</span>(<span class="fu">c</span>(<span class="at">ve =</span> fc<span class="sc">$</span>VC[[<span class="st">&quot;ve&quot;</span>]], <span class="at">sender_2 =</span> fc<span class="sc">$</span>a[[<span class="dv">2</span>]], <span class="at">receiver_5 =</span> fc<span class="sc">$</span>b[[<span class="dv">5</span>]]), <span class="dv">2</span>)</span>
-<span id="cb4-25"><a href="#cb4-25" tabindex="-1"></a><span class="co">#&gt;         ve   sender_2 receiver_5 </span></span>
-<span id="cb4-26"><a href="#cb4-26" tabindex="-1"></a><span class="co">#&gt;       0.38      -2.24      -2.39</span></span></code></pre></div>
-<p>The slope was generated as 0.5 and the noise variance as 0.36. The
-two silent actors get large negative effects, shrunk toward the rest of
-the network as in the sampler.</p>
-<p>A binary network of 80 actors with a density of 0.52, used in the
-next two sections:</p>
-<div class="sourceCode" id="cb5"><pre class="sourceCode r"><code class="sourceCode r"><span id="cb5-1"><a href="#cb5-1" tabindex="-1"></a><span class="fu">set.seed</span>(<span class="dv">2</span>)</span>
-<span id="cb5-2"><a href="#cb5-2" tabindex="-1"></a>nb <span class="ot">&lt;-</span> <span class="dv">80</span></span>
-<span id="cb5-3"><a href="#cb5-3" tabindex="-1"></a>ab <span class="ot">&lt;-</span> <span class="fu">rnorm</span>(nb, <span class="dv">0</span>, <span class="fl">0.5</span>); bb <span class="ot">&lt;-</span> <span class="fu">rnorm</span>(nb, <span class="dv">0</span>, <span class="fl">0.5</span>)</span>
-<span id="cb5-4"><a href="#cb5-4" tabindex="-1"></a>Xb <span class="ot">&lt;-</span> <span class="fu">matrix</span>(<span class="fu">rnorm</span>(nb <span class="sc">*</span> nb), nb, nb)</span>
-<span id="cb5-5"><a href="#cb5-5" tabindex="-1"></a>Yb <span class="ot">&lt;-</span> <span class="dv">1</span> <span class="sc">*</span> (<span class="fl">0.8</span> <span class="sc">*</span> Xb <span class="sc">+</span> <span class="fu">outer</span>(ab, bb, <span class="st">&quot;+&quot;</span>) <span class="sc">+</span> <span class="fu">matrix</span>(<span class="fu">rnorm</span>(nb <span class="sc">*</span> nb), nb, nb) <span class="sc">&gt;</span> <span class="dv">0</span>)</span>
-<span id="cb5-6"><a href="#cb5-6" tabindex="-1"></a><span class="fu">diag</span>(Yb) <span class="ot">&lt;-</span> <span class="cn">NA</span></span>
-<span id="cb5-7"><a href="#cb5-7" tabindex="-1"></a>fb <span class="ot">&lt;-</span> <span class="fu">ame_als</span>(Yb, <span class="at">Xdyad =</span> Xb, <span class="at">R =</span> <span class="dv">0</span>, <span class="at">family =</span> <span class="st">&quot;binary&quot;</span>, <span class="at">verbose =</span> <span class="cn">FALSE</span>)</span>
-<span id="cb5-8"><a href="#cb5-8" tabindex="-1"></a><span class="fu">round</span>(<span class="fu">cbind</span>(<span class="at">truth =</span> <span class="fu">c</span>(<span class="dv">0</span>, <span class="fl">0.8</span>), <span class="at">estimate =</span> <span class="fu">coef</span>(fb), <span class="fu">confint</span>(fb)), <span class="dv">3</span>)</span>
-<span id="cb5-9"><a href="#cb5-9" tabindex="-1"></a><span class="co">#&gt;           truth estimate   2.5% 97.5%</span></span>
-<span id="cb5-10"><a href="#cb5-10" tabindex="-1"></a><span class="co">#&gt; intercept   0.0    0.074 -0.099 0.248</span></span>
-<span id="cb5-11"><a href="#cb5-11" tabindex="-1"></a><span class="co">#&gt; Xb_dyad     0.8    0.796  0.751 0.842</span></span></code></pre></div>
-</div>
-<div id="uncertainty" class="section level2">
-<h2>Uncertainty</h2>
-<p><code>vcov()</code>, <code>confint()</code> and
-<code>summary()</code> of a fast fit use Laplace standard errors: the
-inverse information of all the parameters at the fit, with the
-uncertainty in the scale of the latent positions included. They cover
-every coefficient, sender and receiver covariates included, and need no
-refitting. The same fit carries standard errors for the variance
-components (<code>fit$VC_se</code>, shown by <code>summary()</code>),
-the sender and receiver effects (<code>fit$a_sd</code>,
-<code>fit$b_sd</code>) and the latent positions and product cells
-(<code>fit$U_sd</code>, <code>fit$V_sd</code>, <code>fit$UVPM_sd</code>,
-and <code>posterior_sd</code> in <code>latent_positions()</code>).</p>
-<p><code>ame_als_bootstrap()</code> gives bootstrap intervals instead.
-It simulates networks from the fitted model and refits each one; a
-quantity the replicates cannot give an error for keeps its analytic one,
-and the summary names it:</p>
-<div class="sourceCode" id="cb6"><pre class="sourceCode r"><code class="sourceCode r"><span id="cb6-1"><a href="#cb6-1" tabindex="-1"></a>bt <span class="ot">&lt;-</span> <span class="fu">ame_als_bootstrap</span>(</span>
-<span id="cb6-2"><a href="#cb6-2" tabindex="-1"></a>    fb,</span>
-<span id="cb6-3"><a href="#cb6-3" tabindex="-1"></a>    <span class="at">R =</span> <span class="dv">30</span>,</span>
-<span id="cb6-4"><a href="#cb6-4" tabindex="-1"></a>    <span class="at">type =</span> <span class="st">&quot;parametric&quot;</span>,</span>
-<span id="cb6-5"><a href="#cb6-5" tabindex="-1"></a>    <span class="at">seed =</span> <span class="dv">1</span>,</span>
-<span id="cb6-6"><a href="#cb6-6" tabindex="-1"></a>    <span class="at">verbose =</span> <span class="cn">FALSE</span></span>
-<span id="cb6-7"><a href="#cb6-7" tabindex="-1"></a>)</span>
-<span id="cb6-8"><a href="#cb6-8" tabindex="-1"></a><span class="fu">summary</span>(bt)</span>
-<span id="cb6-9"><a href="#cb6-9" tabindex="-1"></a><span class="co">#&gt; </span></span>
-<span id="cb6-10"><a href="#cb6-10" tabindex="-1"></a><span class="co">#&gt; ── Bootstrap results: fast AME estimator ───────────────────────────────────────</span></span>
-<span id="cb6-11"><a href="#cb6-11" tabindex="-1"></a><span class="co">#&gt; Type: parametric | Family: binary | Mode: unipartite</span></span>
-<span id="cb6-12"><a href="#cb6-12" tabindex="-1"></a><span class="co">#&gt; Replicates: 30 valid of 30 (100%); every one converged</span></span>
-<span id="cb6-13"><a href="#cb6-13" tabindex="-1"></a><span class="co">#&gt; Optimum check of each replicate: none: an empirical-Bayes refit starts from the</span></span>
-<span id="cb6-14"><a href="#cb6-14" tabindex="-1"></a><span class="co">#&gt; variational state of the fit</span></span>
-<span id="cb6-15"><a href="#cb6-15" tabindex="-1"></a><span class="co">#&gt; Network: 80 x 80, 1 time slice, R = 0</span></span>
-<span id="cb6-16"><a href="#cb6-16" tabindex="-1"></a><span class="co">#&gt; ────────────────────────────────────────────────────────────────────────────────</span></span>
-<span id="cb6-17"><a href="#cb6-17" tabindex="-1"></a><span class="co">#&gt; Regression coefficients</span></span>
-<span id="cb6-18"><a href="#cb6-18" tabindex="-1"></a><span class="co">#&gt;           Estimate Boot SE 2.5%    97.5%  sig</span></span>
-<span id="cb6-19"><a href="#cb6-19" tabindex="-1"></a><span class="co">#&gt; intercept 0.0741   0.0803  -0.0483 0.2132    </span></span>
-<span id="cb6-20"><a href="#cb6-20" tabindex="-1"></a><span class="co">#&gt; Xb_dyad   0.7963   0.0264  0.7526  0.8407 *  </span></span>
-<span id="cb6-21"><a href="#cb6-21" tabindex="-1"></a><span class="co">#&gt; * = 95% percentile CI excludes zero</span></span>
-<span id="cb6-22"><a href="#cb6-22" tabindex="-1"></a><span class="co">#&gt; ────────────────────────────────────────────────────────────────────────────────</span></span>
-<span id="cb6-23"><a href="#cb6-23" tabindex="-1"></a><span class="co">#&gt; Variance components</span></span>
-<span id="cb6-24"><a href="#cb6-24" tabindex="-1"></a><span class="co">#&gt;     Estimate Boot SE    2.5%  97.5%</span></span>
-<span id="cb6-25"><a href="#cb6-25" tabindex="-1"></a><span class="co">#&gt; va    0.3337  0.0509  0.2294 0.4015</span></span>
-<span id="cb6-26"><a href="#cb6-26" tabindex="-1"></a><span class="co">#&gt; cab  -0.0329  0.0442 -0.1419 0.0262</span></span>
-<span id="cb6-27"><a href="#cb6-27" tabindex="-1"></a><span class="co">#&gt; vb    0.3308  0.0663  0.2084 0.4269</span></span>
-<span id="cb6-28"><a href="#cb6-28" tabindex="-1"></a><span class="co">#&gt; rho  -0.0263  0.0431 -0.0971 0.0657</span></span>
-<span id="cb6-29"><a href="#cb6-29" tabindex="-1"></a><span class="co">#&gt; ve    1.0000  0.0000  1.0000 1.0000</span></span>
-<span id="cb6-30"><a href="#cb6-30" tabindex="-1"></a><span class="co">#&gt; ────────────────────────────────────────────────────────────────────────────────</span></span>
-<span id="cb6-31"><a href="#cb6-31" tabindex="-1"></a><span class="co">#&gt; Additive effects (rotation-invariant, aggregated directly)</span></span>
-<span id="cb6-32"><a href="#cb6-32" tabindex="-1"></a><span class="co">#&gt; Sender a: mean |SE| = 0.5366</span></span>
-<span id="cb6-33"><a href="#cb6-33" tabindex="-1"></a><span class="co">#&gt; Receiver b: mean |SE| = 0.5407</span></span></code></pre></div>
-<p>Every replicate behind these intervals converged, and the summary
-says so. The <code>ve</code> row is constant because the probit scale
-fixes the noise variance at 1. Thirty replicates keep this example
-short; use 200 or more for intervals to report.
-<code>bootstrap = N</code> in the fitting call does both steps at once,
-and <code>type = &quot;block&quot;</code> resamples the periods of a panel of ten
-or more (a shorter panel runs the parametric scheme, with a message). A
-dynamic fit keeps its own standard errors, and
-<code>bootstrap = N</code> there leaves it with them.</p>
-</div>
-<div id="from-a-fast-fit-to-a-posterior" class="section level2">
-<h2>From a fast fit to a posterior</h2>
-<p><code>als_start_vals()</code> turns a fast fit into starting values
-for the sampler, so the chains begin where the fast fit ended:</p>
-<div class="sourceCode" id="cb7"><pre class="sourceCode r"><code class="sourceCode r"><span id="cb7-1"><a href="#cb7-1" tabindex="-1"></a>fit_mcmc <span class="ot">&lt;-</span> <span class="fu">ame</span>(</span>
-<span id="cb7-2"><a href="#cb7-2" tabindex="-1"></a>    Yb,</span>
-<span id="cb7-3"><a href="#cb7-3" tabindex="-1"></a>    <span class="at">Xdyad =</span> Xb,</span>
-<span id="cb7-4"><a href="#cb7-4" tabindex="-1"></a>    <span class="at">family =</span> <span class="st">&quot;binary&quot;</span>,</span>
-<span id="cb7-5"><a href="#cb7-5" tabindex="-1"></a>    <span class="at">R =</span> <span class="dv">0</span>,</span>
-<span id="cb7-6"><a href="#cb7-6" tabindex="-1"></a>    <span class="at">start_vals =</span> <span class="fu">als_start_vals</span>(fb),</span>
-<span id="cb7-7"><a href="#cb7-7" tabindex="-1"></a>    <span class="at">burn =</span> <span class="dv">200</span>,</span>
-<span id="cb7-8"><a href="#cb7-8" tabindex="-1"></a>    <span class="at">nscan =</span> <span class="dv">1000</span>,</span>
-<span id="cb7-9"><a href="#cb7-9" tabindex="-1"></a>    <span class="at">odens =</span> <span class="dv">5</span>,</span>
-<span id="cb7-10"><a href="#cb7-10" tabindex="-1"></a>    <span class="at">verbose =</span> <span class="cn">FALSE</span>,</span>
-<span id="cb7-11"><a href="#cb7-11" tabindex="-1"></a>    <span class="at">plot =</span> <span class="cn">FALSE</span>,</span>
-<span id="cb7-12"><a href="#cb7-12" tabindex="-1"></a>    <span class="at">gof =</span> <span class="cn">FALSE</span>,</span>
-<span id="cb7-13"><a href="#cb7-13" tabindex="-1"></a>    <span class="at">seed =</span> <span class="dv">1</span></span>
-<span id="cb7-14"><a href="#cb7-14" tabindex="-1"></a>)</span>
-<span id="cb7-15"><a href="#cb7-15" tabindex="-1"></a></span>
-<span id="cb7-16"><a href="#cb7-16" tabindex="-1"></a><span class="co"># estimates and 95 percent intervals from the three sources</span></span>
-<span id="cb7-17"><a href="#cb7-17" tabindex="-1"></a>terms <span class="ot">&lt;-</span> <span class="fu">names</span>(<span class="fu">coef</span>(fb))</span>
-<span id="cb7-18"><a href="#cb7-18" tabindex="-1"></a>cmp <span class="ot">&lt;-</span> <span class="fu">rbind</span>(</span>
-<span id="cb7-19"><a href="#cb7-19" tabindex="-1"></a>    <span class="fu">data.frame</span>(</span>
-<span id="cb7-20"><a href="#cb7-20" tabindex="-1"></a>        <span class="at">estimator =</span> <span class="st">&quot;Fast fit, Laplace&quot;</span>,</span>
-<span id="cb7-21"><a href="#cb7-21" tabindex="-1"></a>        <span class="at">term =</span> terms,</span>
-<span id="cb7-22"><a href="#cb7-22" tabindex="-1"></a>        <span class="at">estimate =</span> <span class="fu">unname</span>(<span class="fu">coef</span>(fb)),</span>
-<span id="cb7-23"><a href="#cb7-23" tabindex="-1"></a>        <span class="at">lower =</span> <span class="fu">confint</span>(fb)[terms, <span class="dv">1</span>],</span>
-<span id="cb7-24"><a href="#cb7-24" tabindex="-1"></a>        <span class="at">upper =</span> <span class="fu">confint</span>(fb)[terms, <span class="dv">2</span>]</span>
-<span id="cb7-25"><a href="#cb7-25" tabindex="-1"></a>    ),</span>
-<span id="cb7-26"><a href="#cb7-26" tabindex="-1"></a>    <span class="fu">data.frame</span>(</span>
-<span id="cb7-27"><a href="#cb7-27" tabindex="-1"></a>        <span class="at">estimator =</span> <span class="st">&quot;Fast fit, bootstrap&quot;</span>,</span>
-<span id="cb7-28"><a href="#cb7-28" tabindex="-1"></a>        <span class="at">term =</span> terms,</span>
-<span id="cb7-29"><a href="#cb7-29" tabindex="-1"></a>        <span class="at">estimate =</span> <span class="fu">unname</span>(<span class="fu">coef</span>(fb)),</span>
-<span id="cb7-30"><a href="#cb7-30" tabindex="-1"></a>        <span class="at">lower =</span> <span class="fu">confint</span>(bt)[terms, <span class="dv">1</span>],</span>
-<span id="cb7-31"><a href="#cb7-31" tabindex="-1"></a>        <span class="at">upper =</span> <span class="fu">confint</span>(bt)[terms, <span class="dv">2</span>]</span>
-<span id="cb7-32"><a href="#cb7-32" tabindex="-1"></a>    ),</span>
-<span id="cb7-33"><a href="#cb7-33" tabindex="-1"></a>    <span class="fu">data.frame</span>(</span>
-<span id="cb7-34"><a href="#cb7-34" tabindex="-1"></a>        <span class="at">estimator =</span> <span class="st">&quot;Sampler posterior&quot;</span>,</span>
-<span id="cb7-35"><a href="#cb7-35" tabindex="-1"></a>        <span class="at">term =</span> terms,</span>
-<span id="cb7-36"><a href="#cb7-36" tabindex="-1"></a>        <span class="at">estimate =</span> <span class="fu">unname</span>(<span class="fu">coef</span>(fit_mcmc)[terms]),</span>
-<span id="cb7-37"><a href="#cb7-37" tabindex="-1"></a>        <span class="at">lower =</span> <span class="fu">confint</span>(fit_mcmc)[terms, <span class="dv">1</span>],</span>
-<span id="cb7-38"><a href="#cb7-38" tabindex="-1"></a>        <span class="at">upper =</span> <span class="fu">confint</span>(fit_mcmc)[terms, <span class="dv">2</span>]</span>
-<span id="cb7-39"><a href="#cb7-39" tabindex="-1"></a>    )</span>
-<span id="cb7-40"><a href="#cb7-40" tabindex="-1"></a>)</span>
-<span id="cb7-41"><a href="#cb7-41" tabindex="-1"></a><span class="fu">rownames</span>(cmp) <span class="ot">&lt;-</span> <span class="cn">NULL</span></span>
-<span id="cb7-42"><a href="#cb7-42" tabindex="-1"></a><span class="fu">cbind</span>(cmp[, <span class="dv">1</span><span class="sc">:</span><span class="dv">2</span>], <span class="fu">round</span>(cmp[, <span class="dv">3</span><span class="sc">:</span><span class="dv">5</span>], <span class="dv">3</span>))</span>
-<span id="cb7-43"><a href="#cb7-43" tabindex="-1"></a><span class="co">#&gt;             estimator      term estimate  lower upper</span></span>
-<span id="cb7-44"><a href="#cb7-44" tabindex="-1"></a><span class="co">#&gt; 1   Fast fit, Laplace intercept    0.074 -0.099 0.248</span></span>
-<span id="cb7-45"><a href="#cb7-45" tabindex="-1"></a><span class="co">#&gt; 2   Fast fit, Laplace   Xb_dyad    0.796  0.751 0.842</span></span>
-<span id="cb7-46"><a href="#cb7-46" tabindex="-1"></a><span class="co">#&gt; 3 Fast fit, bootstrap intercept    0.074 -0.048 0.213</span></span>
-<span id="cb7-47"><a href="#cb7-47" tabindex="-1"></a><span class="co">#&gt; 4 Fast fit, bootstrap   Xb_dyad    0.796  0.753 0.841</span></span>
-<span id="cb7-48"><a href="#cb7-48" tabindex="-1"></a><span class="co">#&gt; 5   Sampler posterior intercept    0.071 -0.131 0.259</span></span>
-<span id="cb7-49"><a href="#cb7-49" tabindex="-1"></a><span class="co">#&gt; 6   Sampler posterior   Xb_dyad    0.799  0.754 0.846</span></span></code></pre></div>
-<div class="sourceCode" id="cb8"><pre class="sourceCode r"><code class="sourceCode r"><span id="cb8-1"><a href="#cb8-1" tabindex="-1"></a><span class="fu">library</span>(ggplot2)</span>
-<span id="cb8-2"><a href="#cb8-2" tabindex="-1"></a><span class="fu">ggplot</span>(</span>
-<span id="cb8-3"><a href="#cb8-3" tabindex="-1"></a>    cmp,</span>
-<span id="cb8-4"><a href="#cb8-4" tabindex="-1"></a>    <span class="fu">aes</span>(</span>
-<span id="cb8-5"><a href="#cb8-5" tabindex="-1"></a>        <span class="at">x =</span> estimate,</span>
-<span id="cb8-6"><a href="#cb8-6" tabindex="-1"></a>        <span class="at">y =</span> term,</span>
-<span id="cb8-7"><a href="#cb8-7" tabindex="-1"></a>        <span class="at">shape =</span> estimator</span>
-<span id="cb8-8"><a href="#cb8-8" tabindex="-1"></a>    )</span>
-<span id="cb8-9"><a href="#cb8-9" tabindex="-1"></a>) <span class="sc">+</span></span>
-<span id="cb8-10"><a href="#cb8-10" tabindex="-1"></a>    <span class="fu">geom_pointrange</span>(</span>
-<span id="cb8-11"><a href="#cb8-11" tabindex="-1"></a>        <span class="fu">aes</span>(<span class="at">xmin =</span> lower, <span class="at">xmax =</span> upper),</span>
-<span id="cb8-12"><a href="#cb8-12" tabindex="-1"></a>        <span class="at">position =</span> <span class="fu">position_dodge</span>(<span class="at">width =</span> <span class="fl">0.5</span>),</span>
-<span id="cb8-13"><a href="#cb8-13" tabindex="-1"></a>        <span class="at">size =</span> <span class="fl">0.5</span></span>
-<span id="cb8-14"><a href="#cb8-14" tabindex="-1"></a>    ) <span class="sc">+</span></span>
-<span id="cb8-15"><a href="#cb8-15" tabindex="-1"></a>    <span class="fu">labs</span>(</span>
-<span id="cb8-16"><a href="#cb8-16" tabindex="-1"></a>        <span class="at">x =</span> <span class="st">&quot;Coefficient (probit scale)&quot;</span>,</span>
-<span id="cb8-17"><a href="#cb8-17" tabindex="-1"></a>        <span class="at">y =</span> <span class="cn">NULL</span>,</span>
-<span id="cb8-18"><a href="#cb8-18" tabindex="-1"></a>        <span class="at">shape =</span> <span class="cn">NULL</span></span>
-<span id="cb8-19"><a href="#cb8-19" tabindex="-1"></a>    ) <span class="sc">+</span></span>
-<span id="cb8-20"><a href="#cb8-20" tabindex="-1"></a>    <span class="fu">theme_bw</span>() <span class="sc">+</span></span>
-<span id="cb8-21"><a href="#cb8-21" tabindex="-1"></a>    <span class="fu">theme</span>(</span>
-<span id="cb8-22"><a href="#cb8-22" tabindex="-1"></a>        <span class="at">panel.border =</span> <span class="fu">element_blank</span>(),</span>
-<span id="cb8-23"><a href="#cb8-23" tabindex="-1"></a>        <span class="at">axis.line =</span> <span class="fu">element_blank</span>(),</span>
-<span id="cb8-24"><a href="#cb8-24" tabindex="-1"></a>        <span class="at">axis.ticks =</span> <span class="fu">element_blank</span>(),</span>
-<span id="cb8-25"><a href="#cb8-25" tabindex="-1"></a>        <span class="at">legend.position =</span> <span class="st">&quot;top&quot;</span></span>
-<span id="cb8-26"><a href="#cb8-26" tabindex="-1"></a>    )</span></code></pre></div>
-<p><img src="data:image/png;base64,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" alt="Coefficient plot for the binary network. The intercept and the dyadic slope each have three horizontal intervals, one for the Laplace interval of the fast fit, one for its bootstrap interval and one for the posterior interval of the sampler. Within each coefficient the three intervals nearly coincide." /></p>
-<p>The three intervals for each coefficient nearly coincide, and each
-contains the value that generated the data (0 for the intercept, 0.8 for
-the slope).</p>
-</div>
-<div id="panels-and-dynamic-effects" class="section level2">
-<h2>Panels and dynamic effects</h2>
-<p><code>lame_als()</code> fits a panel with effects and positions
-shared across the periods, as a <code>lame()</code> fit without dynamic
-options does. This is the second row of the first table, a panel with a
-density of 0.51:</p>
-<div class="sourceCode" id="cb9"><pre class="sourceCode r"><code class="sourceCode r"><span id="cb9-1"><a href="#cb9-1" tabindex="-1"></a><span class="fu">data</span>(YX_bin_list)</span>
-<span id="cb9-2"><a href="#cb9-2" tabindex="-1"></a>Yl <span class="ot">&lt;-</span> <span class="fu">lapply</span>(YX_bin_list<span class="sc">$</span>Y, <span class="cf">function</span>(y) <span class="dv">1</span> <span class="sc">*</span> (y <span class="sc">&gt;</span> <span class="dv">0</span>))</span>
-<span id="cb9-3"><a href="#cb9-3" tabindex="-1"></a>lf <span class="ot">&lt;-</span> <span class="fu">lame_als</span>(Yl, <span class="at">Xdyad =</span> YX_bin_list<span class="sc">$</span>X, <span class="at">R =</span> <span class="dv">2</span>, <span class="at">family =</span> <span class="st">&quot;binary&quot;</span>, <span class="at">verbose =</span> <span class="cn">FALSE</span>)</span>
-<span id="cb9-4"><a href="#cb9-4" tabindex="-1"></a><span class="fu">round</span>(<span class="fu">cbind</span>(<span class="at">estimate =</span> <span class="fu">coef</span>(lf), <span class="fu">confint</span>(lf)), <span class="dv">3</span>)</span>
-<span id="cb9-5"><a href="#cb9-5" tabindex="-1"></a><span class="co">#&gt;            estimate  2.5% 97.5%</span></span>
-<span id="cb9-6"><a href="#cb9-6" tabindex="-1"></a><span class="co">#&gt; intercept     0.118 0.060 0.175</span></span>
-<span id="cb9-7"><a href="#cb9-7" tabindex="-1"></a><span class="co">#&gt; dyad1_dyad    0.754 0.714 0.795</span></span>
-<span id="cb9-8"><a href="#cb9-8" tabindex="-1"></a><span class="co">#&gt; dyad2_dyad    0.913 0.866 0.959</span></span>
-<span id="cb9-9"><a href="#cb9-9" tabindex="-1"></a><span class="co">#&gt; dyad3_dyad    1.136 1.080 1.192</span></span></code></pre></div>
-<p><code>lame(..., method = &quot;als&quot;)</code> takes the dynamic options of
-the sampler: <code>dynamic_ab</code> for sender and receiver effects
-that move over time, <code>dynamic_beta</code> for coefficients that
-move, and <code>dynamic_uv</code> for positions that move. The effects
-follow the AR(1) process of <code>lame()</code>. The fit sets its
-persistence and innovation scale from the data as smoothing settings,
-kept on the fit for prediction; the sampler estimates the persistence
-with an interval. Here the sender and receiver effects of 30 actors move
-over 8 periods with persistence 0.7 and innovation scale 0.3:</p>
-<div class="sourceCode" id="cb10"><pre class="sourceCode r"><code class="sourceCode r"><span id="cb10-1"><a href="#cb10-1" tabindex="-1"></a><span class="fu">set.seed</span>(<span class="dv">7</span>)</span>
-<span id="cb10-2"><a href="#cb10-2" tabindex="-1"></a>nn <span class="ot">&lt;-</span> <span class="dv">30</span>; Tn <span class="ot">&lt;-</span> <span class="dv">8</span></span>
-<span id="cb10-3"><a href="#cb10-3" tabindex="-1"></a>nmn <span class="ot">&lt;-</span> <span class="fu">paste0</span>(<span class="st">&quot;a&quot;</span>, <span class="fu">sprintf</span>(<span class="st">&quot;%02d&quot;</span>, <span class="dv">1</span><span class="sc">:</span>nn))</span>
-<span id="cb10-4"><a href="#cb10-4" tabindex="-1"></a><span class="co"># an actor level plus an AR(1) deviation in each period</span></span>
-<span id="cb10-5"><a href="#cb10-5" tabindex="-1"></a>ar1_paths <span class="ot">&lt;-</span> <span class="cf">function</span>() {</span>
-<span id="cb10-6"><a href="#cb10-6" tabindex="-1"></a>    level <span class="ot">&lt;-</span> <span class="fu">rnorm</span>(nn, <span class="dv">0</span>, <span class="fl">0.6</span>)</span>
-<span id="cb10-7"><a href="#cb10-7" tabindex="-1"></a>    dev <span class="ot">&lt;-</span> <span class="fu">matrix</span>(<span class="dv">0</span>, nn, Tn)</span>
-<span id="cb10-8"><a href="#cb10-8" tabindex="-1"></a>    dev[, <span class="dv">1</span>] <span class="ot">&lt;-</span> <span class="fu">rnorm</span>(nn, <span class="dv">0</span>, <span class="fl">0.3</span> <span class="sc">/</span> <span class="fu">sqrt</span>(<span class="dv">1</span> <span class="sc">-</span> <span class="fl">0.7</span><span class="sc">^</span><span class="dv">2</span>))</span>
-<span id="cb10-9"><a href="#cb10-9" tabindex="-1"></a>    <span class="cf">for</span> (t <span class="cf">in</span> <span class="dv">2</span><span class="sc">:</span>Tn) dev[, t] <span class="ot">&lt;-</span> <span class="fl">0.7</span> <span class="sc">*</span> dev[, t <span class="sc">-</span> <span class="dv">1</span>] <span class="sc">+</span> <span class="fu">rnorm</span>(nn, <span class="dv">0</span>, <span class="fl">0.3</span>)</span>
-<span id="cb10-10"><a href="#cb10-10" tabindex="-1"></a>    level <span class="sc">+</span> dev</span>
-<span id="cb10-11"><a href="#cb10-11" tabindex="-1"></a>}</span>
-<span id="cb10-12"><a href="#cb10-12" tabindex="-1"></a>an <span class="ot">&lt;-</span> <span class="fu">ar1_paths</span>(); bn <span class="ot">&lt;-</span> <span class="fu">ar1_paths</span>()</span>
-<span id="cb10-13"><a href="#cb10-13" tabindex="-1"></a>xn <span class="ot">&lt;-</span> <span class="fu">lapply</span>(</span>
-<span id="cb10-14"><a href="#cb10-14" tabindex="-1"></a>    <span class="fu">seq_len</span>(Tn),</span>
-<span id="cb10-15"><a href="#cb10-15" tabindex="-1"></a>    <span class="cf">function</span>(t)</span>
-<span id="cb10-16"><a href="#cb10-16" tabindex="-1"></a>        <span class="fu">array</span>(<span class="fu">rnorm</span>(nn <span class="sc">*</span> nn), <span class="fu">c</span>(nn, nn, <span class="dv">1</span>), <span class="at">dimnames =</span> <span class="fu">list</span>(nmn, nmn, <span class="st">&quot;x&quot;</span>))</span>
-<span id="cb10-17"><a href="#cb10-17" tabindex="-1"></a>)</span>
-<span id="cb10-18"><a href="#cb10-18" tabindex="-1"></a>Yn <span class="ot">&lt;-</span> <span class="fu">lapply</span>(<span class="fu">seq_len</span>(Tn), <span class="cf">function</span>(t) {</span>
-<span id="cb10-19"><a href="#cb10-19" tabindex="-1"></a>    m <span class="ot">&lt;-</span> <span class="fl">0.3</span> <span class="sc">+</span> <span class="fl">0.7</span> <span class="sc">*</span> xn[[t]][, , <span class="dv">1</span>] <span class="sc">+</span> <span class="fu">outer</span>(an[, t], bn[, t], <span class="st">&quot;+&quot;</span>) <span class="sc">+</span></span>
-<span id="cb10-20"><a href="#cb10-20" tabindex="-1"></a>        <span class="fu">matrix</span>(<span class="fu">rnorm</span>(nn <span class="sc">*</span> nn, <span class="dv">0</span>, <span class="fl">0.8</span>), nn)</span>
-<span id="cb10-21"><a href="#cb10-21" tabindex="-1"></a>    <span class="fu">diag</span>(m) <span class="ot">&lt;-</span> <span class="cn">NA</span></span>
-<span id="cb10-22"><a href="#cb10-22" tabindex="-1"></a>    <span class="fu">dimnames</span>(m) <span class="ot">&lt;-</span> <span class="fu">list</span>(nmn, nmn)</span>
-<span id="cb10-23"><a href="#cb10-23" tabindex="-1"></a>    m</span>
-<span id="cb10-24"><a href="#cb10-24" tabindex="-1"></a>})</span>
-<span id="cb10-25"><a href="#cb10-25" tabindex="-1"></a>fn <span class="ot">&lt;-</span> <span class="fu">lame</span>(</span>
-<span id="cb10-26"><a href="#cb10-26" tabindex="-1"></a>    Yn,</span>
-<span id="cb10-27"><a href="#cb10-27" tabindex="-1"></a>    <span class="at">Xdyad =</span> xn,</span>
-<span id="cb10-28"><a href="#cb10-28" tabindex="-1"></a>    <span class="at">family =</span> <span class="st">&quot;normal&quot;</span>,</span>
-<span id="cb10-29"><a href="#cb10-29" tabindex="-1"></a>    <span class="at">method =</span> <span class="st">&quot;als&quot;</span>,</span>
-<span id="cb10-30"><a href="#cb10-30" tabindex="-1"></a>    <span class="at">dynamic_ab =</span> <span class="cn">TRUE</span>,</span>
-<span id="cb10-31"><a href="#cb10-31" tabindex="-1"></a>    <span class="at">verbose =</span> <span class="cn">FALSE</span></span>
-<span id="cb10-32"><a href="#cb10-32" tabindex="-1"></a>)</span>
-<span id="cb10-33"><a href="#cb10-33" tabindex="-1"></a><span class="fu">round</span>(<span class="fu">confint</span>(fn)[<span class="st">&quot;x_dyad&quot;</span>, ], <span class="dv">3</span>)</span>
-<span id="cb10-34"><a href="#cb10-34" tabindex="-1"></a><span class="co">#&gt;  2.5% 97.5% </span></span>
-<span id="cb10-35"><a href="#cb10-35" tabindex="-1"></a><span class="co">#&gt; 0.679 0.717</span></span>
-<span id="cb10-36"><a href="#cb10-36" tabindex="-1"></a><span class="fu">round</span>(<span class="fu">c</span>(<span class="at">ve =</span> fn<span class="sc">$</span>VC[[<span class="st">&quot;ve&quot;</span>]]), <span class="dv">2</span>)</span>
-<span id="cb10-37"><a href="#cb10-37" tabindex="-1"></a><span class="co">#&gt;   ve </span></span>
-<span id="cb10-38"><a href="#cb10-38" tabindex="-1"></a><span class="co">#&gt; 0.65</span></span>
-<span id="cb10-39"><a href="#cb10-39" tabindex="-1"></a><span class="co"># estimated sender and receiver paths against the generating ones</span></span>
-<span id="cb10-40"><a href="#cb10-40" tabindex="-1"></a><span class="fu">round</span>(<span class="fu">c</span>(<span class="at">sender =</span> <span class="fu">cor</span>(<span class="fu">c</span>(fn<span class="sc">$</span>a_dynamic), <span class="fu">c</span>(an)), <span class="at">receiver =</span> <span class="fu">cor</span>(<span class="fu">c</span>(fn<span class="sc">$</span>b_dynamic), <span class="fu">c</span>(bn))), <span class="dv">3</span>)</span>
-<span id="cb10-41"><a href="#cb10-41" tabindex="-1"></a><span class="co">#&gt;   sender receiver </span></span>
-<span id="cb10-42"><a href="#cb10-42" tabindex="-1"></a><span class="co">#&gt;    0.981    0.985</span></span></code></pre></div>
-<p>The interval of the slope contains 0.7, the noise variance is close
-to 0.64, and the estimated paths follow the generating ones. Binary and
-count panels take the same call, and a panel whose actors enter and
-leave is aligned by actor name. On the shipped <code>comtrade</code>
-panels (30 countries, 10 years) the 18 dynamic fits tried, with moving
-effects and moving positions, took 9.5 to 23 seconds each.</p>
-</div>
-<div id="what-each-route-covers" class="section level2">
-<h2>What each route covers</h2>
+<p>Hide a tenth of the observed cells, fit without them, and score the
+fitted values on them by the mean log density. Higher is better. Rank 0
+has no latent term. The table averages five random masks.</p>
+<div class="sourceCode" id="cb3"><pre class="sourceCode r"><code class="sourceCode r"><span id="cb3-1"><a href="#cb3-1" tabindex="-1"></a>ranks <span class="ot">&lt;-</span> <span class="dv">0</span><span class="sc">:</span><span class="dv">3</span></span>
+<span id="cb3-2"><a href="#cb3-2" tabindex="-1"></a>score <span class="ot">&lt;-</span> <span class="fu">sapply</span>(ranks, <span class="cf">function</span>(R) {</span>
+<span id="cb3-3"><a href="#cb3-3" tabindex="-1"></a>    <span class="fu">mean</span>(<span class="fu">sapply</span>(<span class="dv">1</span><span class="sc">:</span><span class="dv">5</span>, <span class="cf">function</span>(s) {</span>
+<span id="cb3-4"><a href="#cb3-4" tabindex="-1"></a>        <span class="fu">set.seed</span>(s)</span>
+<span id="cb3-5"><a href="#cb3-5" tabindex="-1"></a>        obs <span class="ot">&lt;-</span> <span class="fu">which</span>(<span class="sc">!</span><span class="fu">is.na</span>(Y))</span>
+<span id="cb3-6"><a href="#cb3-6" tabindex="-1"></a>        mask <span class="ot">&lt;-</span> <span class="fu">matrix</span>(<span class="cn">FALSE</span>, <span class="fu">nrow</span>(Y), <span class="fu">ncol</span>(Y))</span>
+<span id="cb3-7"><a href="#cb3-7" tabindex="-1"></a>        mask[<span class="fu">sample</span>(obs, <span class="fu">round</span>(<span class="fl">0.1</span> <span class="sc">*</span> <span class="fu">length</span>(obs)))] <span class="ot">&lt;-</span> <span class="cn">TRUE</span></span>
+<span id="cb3-8"><a href="#cb3-8" tabindex="-1"></a>        Y_hide <span class="ot">&lt;-</span> Y</span>
+<span id="cb3-9"><a href="#cb3-9" tabindex="-1"></a>        Y_hide[mask] <span class="ot">&lt;-</span> <span class="cn">NA</span></span>
+<span id="cb3-10"><a href="#cb3-10" tabindex="-1"></a>        f <span class="ot">&lt;-</span> <span class="fu">ame_als</span>(</span>
+<span id="cb3-11"><a href="#cb3-11" tabindex="-1"></a>            Y_hide,</span>
+<span id="cb3-12"><a href="#cb3-12" tabindex="-1"></a>            <span class="at">Xdyad =</span> X_dyad,</span>
+<span id="cb3-13"><a href="#cb3-13" tabindex="-1"></a>            <span class="at">Xrow =</span> X_node,</span>
+<span id="cb3-14"><a href="#cb3-14" tabindex="-1"></a>            <span class="at">Xcol =</span> X_node,</span>
+<span id="cb3-15"><a href="#cb3-15" tabindex="-1"></a>            <span class="at">R =</span> R,</span>
+<span id="cb3-16"><a href="#cb3-16" tabindex="-1"></a>            <span class="at">family =</span> <span class="st">&quot;normal&quot;</span>,</span>
+<span id="cb3-17"><a href="#cb3-17" tabindex="-1"></a>            <span class="at">verbose =</span> <span class="cn">FALSE</span>,</span>
+<span id="cb3-18"><a href="#cb3-18" tabindex="-1"></a>            <span class="at">seed =</span> <span class="dv">1</span></span>
+<span id="cb3-19"><a href="#cb3-19" tabindex="-1"></a>        )</span>
+<span id="cb3-20"><a href="#cb3-20" tabindex="-1"></a>        <span class="fu">evaluate_heldout</span>(Y, f<span class="sc">$</span>YPM, mask, <span class="at">family =</span> <span class="st">&quot;normal&quot;</span>, <span class="at">fit =</span> f)<span class="sc">$</span>mean_logdens</span>
+<span id="cb3-21"><a href="#cb3-21" tabindex="-1"></a>    }))</span>
+<span id="cb3-22"><a href="#cb3-22" tabindex="-1"></a>})</span>
+<span id="cb3-23"><a href="#cb3-23" tabindex="-1"></a>knitr<span class="sc">::</span><span class="fu">kable</span>(</span>
+<span id="cb3-24"><a href="#cb3-24" tabindex="-1"></a>    <span class="fu">data.frame</span>(<span class="at">Rank =</span> ranks, <span class="st">`</span><span class="at">Held-out score</span><span class="st">`</span> <span class="ot">=</span> score, <span class="at">check.names =</span> <span class="cn">FALSE</span>),</span>
+<span id="cb3-25"><a href="#cb3-25" tabindex="-1"></a>    <span class="at">digits =</span> <span class="dv">3</span>,</span>
+<span id="cb3-26"><a href="#cb3-26" tabindex="-1"></a>    <span class="at">align =</span> <span class="st">&quot;lc&quot;</span></span>
+<span id="cb3-27"><a href="#cb3-27" tabindex="-1"></a>)</span></code></pre></div>
 <table>
-<colgroup>
-<col width="33%" />
-<col width="33%" />
-<col width="33%" />
-</colgroup>
 <thead>
 <tr class="header">
-<th></th>
-<th>Fast route</th>
-<th>Sampler</th>
+<th align="left">Rank</th>
+<th align="center">Held-out score</th>
 </tr>
 </thead>
 <tbody>
 <tr class="odd">
-<td>Families</td>
-<td>normal, binary, poisson</td>
-<td>normal, binary, poisson, ordinal, cbin, frn</td>
+<td align="left">0</td>
+<td align="center">-0.401</td>
 </tr>
 <tr class="even">
-<td>Networks</td>
-<td>directed, symmetric, bipartite</td>
-<td>directed, symmetric, bipartite</td>
+<td align="left">1</td>
+<td align="center">-0.308</td>
 </tr>
 <tr class="odd">
-<td>Covariates</td>
-<td><code>Xdyad</code>, <code>Xrow</code>, <code>Xcol</code></td>
-<td><code>Xdyad</code>, <code>Xrow</code>, <code>Xcol</code></td>
+<td align="left">2</td>
+<td align="center">-0.233</td>
 </tr>
 <tr class="even">
-<td>Binary density</td>
-<td>any; a warning outside 0.2 to 0.8</td>
-<td>any</td>
-</tr>
-<tr class="odd">
-<td>Latent rank</td>
-<td>any <code>R</code>, compared by
-<code>fit$eb$log_marginal</code></td>
-<td>any <code>R</code></td>
-</tr>
-<tr class="even">
-<td>Dynamic effects</td>
-<td><code>dynamic_ab</code>, <code>dynamic_beta</code>,
-<code>dynamic_uv</code> (<code>&quot;ar1&quot;</code>, <code>&quot;t&quot;</code>)</td>
-<td><code>dynamic_ab</code>, <code>dynamic_beta</code>,
-<code>dynamic_uv</code> (<code>&quot;ar1&quot;</code>, <code>&quot;t&quot;</code>,
-<code>&quot;snap&quot;</code>)</td>
-</tr>
-<tr class="odd">
-<td>Uncertainty</td>
-<td>Laplace standard errors for every estimate; optional bootstrap for
-static fits</td>
-<td>posterior draws</td>
-</tr>
-<tr class="even">
-<td>Fit checks</td>
-<td><code>gof_plot()</code> by simulation from the fit</td>
-<td>posterior predictive <code>gof_plot()</code>,
-<code>custom_gof</code>, <code>trace_plot()</code></td>
-</tr>
-<tr class="odd">
-<td>Methods</td>
-<td><code>coef</code>, <code>vcov</code>, <code>confint</code>,
-<code>summary</code>, <code>fitted</code>, <code>residuals</code>,
-<code>predict</code>, <code>simulate</code>,
-<code>latent_positions</code>, <code>ab_plot</code>,
-<code>uv_plot</code></td>
-<td>the same</td>
+<td align="left">3</td>
+<td align="center">-0.261</td>
 </tr>
 </tbody>
 </table>
-<p><code>ame(..., method = &quot;als&quot;)</code> and
-<code>lame(..., method = &quot;als&quot;)</code> take the call you would give the
-sampler. Arguments that only a sampler uses, such as <code>nscan</code>,
-<code>burn</code>, <code>odens</code> and <code>chains</code>, are named
-in a warning and ignored. <code>?ame_als</code> and
-<code>?lame_als</code> document each estimator and the simulations
-behind the numbers on this page.</p>
+<p>Rank 2 has the highest average score.</p>
+</div>
+<div id="bootstrap-standard-errors" class="section level2">
+<h2>Bootstrap standard errors</h2>
+<p><code>bootstrap =</code> refits the model to networks simulated from
+the fit and reports the spread of the coefficients. Two hundred refits
+take a minute or two. The bootstrap standard deviations are close to the
+default standard errors.</p>
+<div class="sourceCode" id="cb4"><pre class="sourceCode r"><code class="sourceCode r"><span id="cb4-1"><a href="#cb4-1" tabindex="-1"></a>boot <span class="ot">&lt;-</span> <span class="fu">ame_als</span>(</span>
+<span id="cb4-2"><a href="#cb4-2" tabindex="-1"></a>    Y,</span>
+<span id="cb4-3"><a href="#cb4-3" tabindex="-1"></a>    <span class="at">Xdyad =</span> X_dyad,</span>
+<span id="cb4-4"><a href="#cb4-4" tabindex="-1"></a>    <span class="at">Xrow =</span> X_node,</span>
+<span id="cb4-5"><a href="#cb4-5" tabindex="-1"></a>    <span class="at">Xcol =</span> X_node,</span>
+<span id="cb4-6"><a href="#cb4-6" tabindex="-1"></a>    <span class="at">R =</span> <span class="dv">2</span>,</span>
+<span id="cb4-7"><a href="#cb4-7" tabindex="-1"></a>    <span class="at">family =</span> <span class="st">&quot;normal&quot;</span>,</span>
+<span id="cb4-8"><a href="#cb4-8" tabindex="-1"></a>    <span class="at">verbose =</span> <span class="cn">FALSE</span>,</span>
+<span id="cb4-9"><a href="#cb4-9" tabindex="-1"></a>    <span class="at">seed =</span> <span class="dv">1</span>,</span>
+<span id="cb4-10"><a href="#cb4-10" tabindex="-1"></a>    <span class="at">bootstrap =</span> <span class="dv">200</span>,</span>
+<span id="cb4-11"><a href="#cb4-11" tabindex="-1"></a>    <span class="at">bootstrap_type =</span> <span class="st">&quot;parametric&quot;</span>,</span>
+<span id="cb4-12"><a href="#cb4-12" tabindex="-1"></a>    <span class="at">bootstrap_seed =</span> <span class="dv">1</span></span>
+<span id="cb4-13"><a href="#cb4-13" tabindex="-1"></a>)</span>
+<span id="cb4-14"><a href="#cb4-14" tabindex="-1"></a>se <span class="ot">&lt;-</span> <span class="fu">sqrt</span>(<span class="fu">diag</span>(<span class="fu">vcov</span>(fit)))</span>
+<span id="cb4-15"><a href="#cb4-15" tabindex="-1"></a>boot_sd <span class="ot">&lt;-</span> <span class="fu">apply</span>(boot<span class="sc">$</span>bootstrap<span class="sc">$</span>coefs, <span class="dv">2</span>, sd)</span>
+<span id="cb4-16"><a href="#cb4-16" tabindex="-1"></a>labels <span class="ot">&lt;-</span> <span class="fu">c</span>(</span>
+<span id="cb4-17"><a href="#cb4-17" tabindex="-1"></a>    <span class="st">&quot;Intercept&quot;</span>,</span>
+<span id="cb4-18"><a href="#cb4-18" tabindex="-1"></a>    <span class="fu">dimnames</span>(X_dyad)[[<span class="dv">3</span>]],</span>
+<span id="cb4-19"><a href="#cb4-19" tabindex="-1"></a>    <span class="fu">paste</span>(<span class="fu">colnames</span>(X_node), <span class="st">&quot;(exporter)&quot;</span>),</span>
+<span id="cb4-20"><a href="#cb4-20" tabindex="-1"></a>    <span class="fu">paste</span>(<span class="fu">colnames</span>(X_node), <span class="st">&quot;(importer)&quot;</span>)</span>
+<span id="cb4-21"><a href="#cb4-21" tabindex="-1"></a>)</span>
+<span id="cb4-22"><a href="#cb4-22" tabindex="-1"></a>knitr<span class="sc">::</span><span class="fu">kable</span>(</span>
+<span id="cb4-23"><a href="#cb4-23" tabindex="-1"></a>    <span class="fu">data.frame</span>(</span>
+<span id="cb4-24"><a href="#cb4-24" tabindex="-1"></a>        <span class="at">Coefficient =</span> labels,</span>
+<span id="cb4-25"><a href="#cb4-25" tabindex="-1"></a>        <span class="st">`</span><span class="at">Default SE</span><span class="st">`</span> <span class="ot">=</span> se,</span>
+<span id="cb4-26"><a href="#cb4-26" tabindex="-1"></a>        <span class="st">`</span><span class="at">Bootstrap SD</span><span class="st">`</span> <span class="ot">=</span> boot_sd,</span>
+<span id="cb4-27"><a href="#cb4-27" tabindex="-1"></a>        <span class="at">check.names =</span> <span class="cn">FALSE</span></span>
+<span id="cb4-28"><a href="#cb4-28" tabindex="-1"></a>    ),</span>
+<span id="cb4-29"><a href="#cb4-29" tabindex="-1"></a>    <span class="at">digits =</span> <span class="dv">3</span>,</span>
+<span id="cb4-30"><a href="#cb4-30" tabindex="-1"></a>    <span class="at">row.names =</span> <span class="cn">FALSE</span>,</span>
+<span id="cb4-31"><a href="#cb4-31" tabindex="-1"></a>    <span class="at">align =</span> <span class="fu">c</span>(<span class="st">&quot;l&quot;</span>, <span class="st">&quot;c&quot;</span>, <span class="st">&quot;c&quot;</span>)</span>
+<span id="cb4-32"><a href="#cb4-32" tabindex="-1"></a>)</span></code></pre></div>
+<table>
+<thead>
+<tr class="header">
+<th align="left">Coefficient</th>
+<th align="center">Default SE</th>
+<th align="center">Bootstrap SD</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td align="left">Intercept</td>
+<td align="center">0.720</td>
+<td align="center">0.670</td>
+</tr>
+<tr class="even">
+<td align="left">Conflicts</td>
+<td align="center">0.037</td>
+<td align="center">0.036</td>
+</tr>
+<tr class="odd">
+<td align="left">Log distance</td>
+<td align="center">0.029</td>
+<td align="center">0.029</td>
+</tr>
+<tr class="even">
+<td align="left">Shared IGOs</td>
+<td align="center">0.002</td>
+<td align="center">0.002</td>
+</tr>
+<tr class="odd">
+<td align="left">Polity interaction (per 100)</td>
+<td align="center">0.041</td>
+<td align="center">0.041</td>
+</tr>
+<tr class="even">
+<td align="left">Log population (exporter)</td>
+<td align="center">0.075</td>
+<td align="center">0.074</td>
+</tr>
+<tr class="odd">
+<td align="left">Log GDP (exporter)</td>
+<td align="center">0.089</td>
+<td align="center">0.086</td>
+</tr>
+<tr class="even">
+<td align="left">Polity (exporter)</td>
+<td align="center">0.012</td>
+<td align="center">0.011</td>
+</tr>
+<tr class="odd">
+<td align="left">Log population (importer)</td>
+<td align="center">0.071</td>
+<td align="center">0.070</td>
+</tr>
+<tr class="even">
+<td align="left">Log GDP (importer)</td>
+<td align="center">0.086</td>
+<td align="center">0.083</td>
+</tr>
+<tr class="odd">
+<td align="left">Polity (importer)</td>
+<td align="center">0.011</td>
+<td align="center">0.011</td>
+</tr>
+</tbody>
+</table>
+</div>
+<div id="panels-and-outcome-types" class="section level2">
+<h2>Panels and outcome types</h2>
+<p><code>lame_als()</code> takes a list of matrices, one per period, and
+a list of dyadic covariate arrays, in the same way. <code>lame()</code>
+with <code>method = &quot;als&quot;</code> adds effects and positions that move
+over time, the model that <code>vignette(&quot;dynamic&quot;)</code> fits with the
+sampler.</p>
+<p>The fast route fits normal, binary and count outcomes.</p>
 </div>
 
 

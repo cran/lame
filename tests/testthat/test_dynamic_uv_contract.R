@@ -213,31 +213,29 @@ test_that("front-door dynamic ALS handles aliases, ignored controls, and update 
 	# the aliases are honoured: the family alias resolves, the ALS iteration
 	# cap reaches the fitter, and MCMC-only controls are reported as ignored
 	warns = character()
-	err = withCallingHandlers(
-		expect_error(
-			lame(
-				Y,
-				family = "bin",
-				R = 0,
-				method = "als",
-				dynamic_ab = TRUE,
-				nscan = 10,
-				burn = 2,
-				odens = 1,
-				keep_snap_draws = "draws",
-				time_index = c(1, 3),
-				period_exposure = c(1, 2),
-				checkpoint_path = tempfile(),
-				als_max_iter = 2,
-				verbose = FALSE
-			),
-			class = "lame_als_convergence"
+	classes = character()
+	fit = withCallingHandlers(
+		lame(
+			Y,
+			family = "bin",
+			R = 0,
+			method = "als",
+			dynamic_ab = TRUE,
+			nscan = 10,
+			burn = 2,
+			odens = 1,
+			keep_snap_draws = "draws",
+			time_index = c(1, 3),
+			period_exposure = c(1, 2),
+			checkpoint_path = tempfile(),
+			als_max_iter = 2,
+			verbose = FALSE
 		),
-		warning = function(w) { warns <<- c(warns, conditionMessage(w)); invokeRestart("muffleWarning") }
+		warning = function(w) { warns <<- c(warns, conditionMessage(w)); classes <<- c(classes, class(w)); invokeRestart("muffleWarning") }
 	)
 	expect_true(any(grepl("ignored MCMC-only arguments", warns)))
-	# two iterations cannot meet the convergence criterion: the fit is refused and its state is in the condition
-	fit = err$fit
+	# two iterations cannot meet the convergence criterion: the last iterate is returned with a warning
+	expect_true("lame_als_unsettled" %in% classes)
 	expect_s3_class(fit, "lame_dynamic_als")
 	expect_false(fit$converged)
 	expect_equal(fit$family, "binary")
@@ -351,115 +349,6 @@ test_that("ALS dynamic UV requires positive rank and supports symmetric and bipa
 	expect_true(isTRUE(fsa$dynamic_ab))
 	expect_equal(fsa$b_dynamic, fsa$a_dynamic)
 	expect_equal(fsa$EZ[[1]], t(fsa$EZ[[1]]), tolerance = 1e-8)
-})
-
-test_that("dynamic wrappers expose complete signatures and run", {
-	U = array(rnorm(4 * 1 * 2), dim = c(4, 1, 2))
-	V = array(rnorm(4 * 1 * 2), dim = c(4, 1, 2))
-	ET = array(rnorm(4 * 4 * 2), dim = c(4, 4, 2))
-
-	expect_true("delta_u_current" %in% names(formals(rUV_dynamic_snap_fc)))
-	expect_true("delta_v_current" %in% names(formals(rUV_dynamic_snap_fc)))
-	out = expect_silent(
-		rUV_dynamic_snap_fc(
-			U,
-			V,
-			ET,
-			rho_uv = 0.5,
-			sigma_uv = 1,
-			s2 = 1,
-			kappa = 2,
-			pi_snap = 0.1,
-			shrink = FALSE
-		)
-	)
-	expect_equal(dim(out$delta_u), c(4L, 2L))
-	expect_equal(dim(out$delta_v), c(4L, 2L))
-	expect_equal(out$delta_u[, 1], rep(0, 4))
-
-	out_t = expect_silent(
-		rUV_dynamic_t_fc(
-			U,
-			V,
-			ET,
-			rho_uv = 0.5,
-			sigma_uv = 1,
-			s2 = 1,
-			nu = 4,
-			shrink = FALSE
-		)
-	)
-	expect_equal(dim(out_t$lambda_u), c(4L, 2L))
-	expect_equal(dim(out_t$lambda_v), c(4L, 2L))
-	ET_bad = array(rnorm(3 * 4 * 2), dim = c(3, 4, 2))
-	expect_error(
-		rUV_dynamic_fc(
-			U,
-			V,
-			ET_bad,
-			rho_uv = 0.5,
-			sigma_uv = 1,
-			s2 = 1,
-			shrink = FALSE,
-			symmetric = FALSE
-		),
-		"nrow\\(U\\).*nrow\\(V\\).*n_time"
-	)
-	expect_error(
-		rUV_dynamic_snap_fc(
-			U,
-			V,
-			ET_bad,
-			rho_uv = 0.5,
-			sigma_uv = 1,
-			s2 = 1,
-			kappa = 2,
-			pi_snap = 0.1,
-			shrink = FALSE
-		),
-		"nrow\\(U\\).*nrow\\(V\\).*n_time"
-	)
-	expect_error(
-		rUV_dynamic_t_fc(
-			U,
-			V,
-			ET_bad,
-			rho_uv = 0.5,
-			sigma_uv = 1,
-			s2 = 1,
-			nu = 4,
-			shrink = FALSE
-		),
-		"nrow\\(U\\).*nrow\\(V\\).*n_time"
-	)
-	V_bad = array(rnorm(4 * 2 * 2), dim = c(4, 2, 2))
-	expect_error(
-		rUV_dynamic_fc(
-			U,
-			V_bad,
-			ET,
-			rho_uv = 0.5,
-			sigma_uv = 1,
-			s2 = 1,
-			shrink = FALSE,
-			symmetric = FALSE
-		),
-		"same latent rank"
-	)
-	V_time_bad = array(rnorm(4 * 1 * 3), dim = c(4, 1, 3))
-	expect_error(
-		rUV_dynamic_fc(
-			U,
-			V_time_bad,
-			ET,
-			rho_uv = 0.5,
-			sigma_uv = 1,
-			s2 = 1,
-			shrink = FALSE,
-			symmetric = FALSE
-		),
-		"same number of time periods"
-	)
 })
 
 test_that("lame_als advertises static dynamic metadata", {

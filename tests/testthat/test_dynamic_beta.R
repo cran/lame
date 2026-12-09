@@ -105,38 +105,36 @@ test_that("dynamic_beta = FALSE is byte-identical (bipartite)", {
 test_that("lame:::parse_dynamic_beta(FALSE / NULL / TRUE / character / integer / logical) works", {
 	coef_names = c("intercept", "x1.dyad", "x2.dyad", "x3.row")
 	coef_block = c("intercept", "dyad", "dyad", "row")
-	res = lame:::parse_dynamic_beta(FALSE, coef_names, coef_block, TRUE, 3, "normal", "unipartite")
+	res = lame:::parse_dynamic_beta(FALSE, coef_names, coef_block, 3, "normal")
 	expect_false(res$any)
 	expect_equal(res$n_groups, 0L)
 	expect_equal(res$dynamic_idx, integer(0))
 
-	res = lame:::parse_dynamic_beta(NULL, coef_names, coef_block, TRUE, 3, "normal", "unipartite")
+	res = lame:::parse_dynamic_beta(NULL, coef_names, coef_block, 3, "normal")
 	expect_false(res$any)
 
-	res = lame:::parse_dynamic_beta(TRUE, coef_names, coef_block, TRUE, 3, "normal", "unipartite")
+	res = lame:::parse_dynamic_beta(TRUE, coef_names, coef_block, 3, "normal")
 	expect_true(res$any)
 	expect_equal(sum(res$mask), 4L)
 	expect_setequal(res$group_names, c("intercept", "dyad", "row"))
 
-	res = lame:::parse_dynamic_beta("dyad", coef_names, coef_block, TRUE, 3, "normal", "unipartite")
+	res = lame:::parse_dynamic_beta("dyad", coef_names, coef_block, 3, "normal")
 	expect_true(res$any)
 	expect_equal(res$mask, c(FALSE, TRUE, TRUE, FALSE))
 
-	res = lame:::parse_dynamic_beta(c("intercept", "x3.row"), coef_names, coef_block, TRUE, 3, "normal", "unipartite")
+	res = lame:::parse_dynamic_beta(c("intercept", "x3.row"), coef_names, coef_block, 3, "normal")
 	expect_true(res$any)
 	expect_equal(res$mask, c(TRUE, FALSE, FALSE, TRUE))
 
-	res = lame:::parse_dynamic_beta(c(2L, 3L), coef_names, coef_block, TRUE, 3, "normal", "unipartite")
+	res = lame:::parse_dynamic_beta(c(2L, 3L), coef_names, coef_block, 3, "normal")
 	expect_equal(res$mask, c(FALSE, TRUE, TRUE, FALSE))
 
 	res = lame:::parse_dynamic_beta(
 		c(FALSE, TRUE, FALSE, FALSE),
 		coef_names,
 		coef_block,
-		TRUE,
 		3,
-		"normal",
-		"unipartite"
+		"normal"
 	)
 	expect_equal(sum(res$mask), 1L)
 })
@@ -145,7 +143,7 @@ test_that("parse_dynamic_beta family ban (ordinal) is enforced", {
 	coef_names = c("intercept", "x1.dyad")
 	coef_block = c("intercept", "dyad")
 	expect_error(
-		lame:::parse_dynamic_beta(TRUE, coef_names, coef_block, TRUE, 3, "ordinal", "unipartite"),
+		lame:::parse_dynamic_beta(TRUE, coef_names, coef_block, 3, "ordinal"),
 		"intercept"
 	)
 })
@@ -156,10 +154,8 @@ test_that("parse_dynamic_beta unknown name aborts", {
 			"nonexistent_coef",
 			c("intercept", "x1.dyad"),
 			c("intercept", "dyad"),
-			TRUE,
 			3,
-			"normal",
-			"unipartite"
+			"normal"
 		),
 		"not a coefficient or block shortcut"
 	)
@@ -171,10 +167,8 @@ test_that("parse_dynamic_beta Tn < 2 aborts", {
 			TRUE,
 			c("intercept", "x1.dyad"),
 			c("intercept", "dyad"),
-			TRUE,
 			1L,
-			"normal",
-			"unipartite"
+			"normal"
 		),
 		"at least 2 time periods"
 	)
@@ -448,31 +442,28 @@ test_that("invalid dynamic_beta_kind aborts", {
 	)
 })
 
-test_that("log_lik_method = 'observed_ghk' emits the bias note", {
-	expect_message(
-		.fit_dynamic_beta_alt(ll_method = "observed_ghk", suppress_messages = FALSE),
-		"biased downward"
-	)
-})
-
-test_that("observed_ghk produces a finite log-lik matrix on binary", {
+test_that("observed_approx stores the observed_exact scores on binary", {
 	data(YX_bin_list, envir = environment())
-	set.seed(7)
-	fit = suppressWarnings(suppressMessages(lame(
+	fit = function(method) suppressWarnings(lame(
 		YX_bin_list$Y,
 		YX_bin_list$X,
 		family = "binary",
 		R = 0,
-		log_lik_method = "observed_ghk",
+		log_lik_method = method,
 		save_log_lik = TRUE,
 		nscan = 60,
 		burn = 20,
 		odens = 5,
+		seed = 7,
 		verbose = FALSE,
 		plot = FALSE
-	)))
-	expect_true(!is.null(fit[["log_lik"]]))
-	expect_true(all(is.finite(fit[["log_lik"]])))
+	))
+	ex = suppressMessages(fit("observed_exact"))
+	# no note: the binary scores are the closed form of observed_exact
+	expect_no_message(gh <- fit("observed_approx"))
+	expect_true(all(is.finite(gh[["log_lik"]])))
+	expect_identical(gh[["log_lik"]], ex[["log_lik"]])
+	expect_identical(gh$log_lik_contract$numerical_method, "closed_form")
 })
 
 test_that("log_lik_method = 'augmented' is accepted silently", {

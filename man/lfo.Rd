@@ -55,13 +55,16 @@ effect and uses held-out exposure. Supported families are normal, binary
 and Poisson; symmetric networks score each unordered dyad once.
 Refits retain the original covariate roles, selected dynamic coefficients
 and user priors, recomputing empirical defaults on training data only.
+With \code{time_index}, a refit moves its coefficients, effects and
+positions over the gap into the held-out period, as \code{predict(h = 1)}
+does over a fitted gap.
 }
 \examples{
 \donttest{
 data(YX_bin_list)
 # chains = 1 keeps the example short; the default runs two chains and compares them
 fit <- lame(lapply(YX_bin_list$Y, function(y) 1 * (y > 0)), YX_bin_list$X, family = "binary", R = 0,
-            dynamic_beta = "dyad",
+            dynamic_beta = "dyad", dynamic_beta_kind = "rw1",
             nscan = 60, burn = 15, odens = 5, verbose = FALSE, chains = 1)
 lfo_res <- lfo(fit, periods = 4L, refit = TRUE,
                nscan = 50, burn = 10, odens = 5, verbose = FALSE)

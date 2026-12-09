@@ -27,94 +27,13 @@
 		cli::cli_abort(
 			c(
 				'The sampler failed numerically in {.val {labels}} of {total_iters} sweeps.',
-				.lame_failure_lines(health$step[bad]),
 				'i' = 'A conditional update that fails keeps its previous state, so the chain is not a draw from the posterior and no fit is returned. The failure counts are in the {.code health} field of the condition.'
 			),
 			class = 'lame_sampler_failure',
-			health = health,
-			first_errors = .lame_fallback_env$messages[intersect(health$step[bad], names(.lame_fallback_env$messages))]
+			health = health
 		)
 	}
 	invisible(health)
-}
-
-# exact fallbacks: a step whose numerical work failed and that kept its state where that leaves the
-# posterior invariant (a block skipped given quantities it does not move, a proposal rejected), counted
-# per step. they do not stop the fit; summary() states their share and a share above ten percent warns
-.lame_fallback_env <- new.env(parent = emptyenv())
-
-.lame_fallback_reset <- function() {
-	.lame_fallback_env$counts <- numeric(0)
-	.lame_fallback_env$messages <- list()
-	invisible(NULL)
-}
-
-# the first error of a step that failed, with its sweep, for the abort that reports the failure
-.lame_failure_note <- function(step, sweep, e) {
-	msgs <- .lame_fallback_env$messages %||% list()
-	if (is.null(msgs[[step]])) {
-		msgs[[step]] <- list(sweep = as.integer(sweep), message = conditionMessage(e))
-		.lame_fallback_env$messages <- msgs
-	}
-	invisible(NULL)
-}
-
-# one 'x' bullet per step with a recorded error; braces are escaped for cli
-.lame_failure_lines <- function(steps) {
-	msgs <- .lame_fallback_env$messages %||% list()
-	steps <- intersect(steps, names(msgs))
-	if (!length(steps)) return(character(0))
-	lines <- vapply(steps, function(st) {
-		m <- gsub('}', '}}', gsub('{', '{{', msgs[[st]]$message, fixed = TRUE), fixed = TRUE)
-		paste0(st, ', first failure at sweep ', msgs[[st]]$sweep, ': ', m)
-	}, character(1))
-	setNames(lines, rep('x', length(lines)))
-}
-
-.lame_fallback_note <- function(step) {
-	counts <- .lame_fallback_env$counts %||% numeric(0)
-	counts[step] <- (if (step %in% names(counts)) counts[[step]] else 0) + 1
-	.lame_fallback_env$counts <- counts
-	invisible(NULL)
-}
-
-# the counts of the run, cleared for the next one; the first errors stay for the reports that follow
-.lame_fallback_take <- function() {
-	counts <- .lame_fallback_env$counts %||% numeric(0)
-	.lame_fallback_env$counts <- numeric(0)
-	counts
-}
-
-# warn when a step fell back more often than on `max_share` of the sweeps: the chain is valid, but that
-# step did not move the state each time
-.lame_report_fallbacks <- function(counts, total_iters, max_share = 0.1) {
-	if (!length(counts) || !is.numeric(total_iters) || !is.finite(total_iters) || total_iters <= 0) return(invisible(counts))
-	high <- counts / total_iters > max_share
-	if (any(high)) {
-		labels <- paste0(names(counts)[high], ' (', counts[high], ')')
-		cli::cli_warn(
-			c(
-				'After a numerical failure, {.val {labels}} kept its state more often than on {round(100 * max_share)}% of the {total_iters} sweeps.',
-				'i' = 'Keeping the state there is a valid move, so the draws are from the posterior, but that step did not move the chain each time; the counts are in {.code fit$exact_fallbacks}.'
-			),
-			class = 'lame_exact_fallbacks'
-		)
-	}
-	invisible(counts)
-}
-
-# the exact fallbacks of a fit as a plain statement; NULL when there was none
-.lame_fallback_share_line <- function(x) {
-	counts <- x[['exact_fallbacks']]; it <- x[['sampler_health_iterations']]
-	if (!is.numeric(counts) || is.null(names(counts)) || !any(counts > 0)) return(NULL)
-	counts <- counts[counts > 0]
-	sweeps <- if (is.numeric(it) && length(it) == 1L && is.finite(it) && it > 0) paste0(' in ', it, ' sweeps') else ''
-	paste0(
-		'After a numerical failure a step kept its state, a valid move, ',
-		paste0(names(counts), ' ', counts, ' times', collapse = ', '),
-		sweeps,
-		' (fit$exact_fallbacks).'
-	)
 }
 
 # share of sweeps in which a latent proposal fell outside the prior box (|u| <= uv_max_abs, |G| <= G_max),
@@ -137,18 +56,13 @@
 }
 
 .lame_pool_sampler_diagnostics <- function(combined, chains) {
-	move_fields <- c(
-		'level_move', 'dev_move', 'marginal_move', 'dynamic_marginal_move',
-		'nc_ar_move', 'translation_move', 'rho_collapsed_move', 'uv_scale_move',
-		'bipartite_scale_move', 'actor_factor_slice', 'actor_move', 'ab_hyper_move', 'uv_g_scale_move',
-		'uv_split_move', 'uv_rotation_move', 'uv_rho_flip_move', 'ab_shift_move'
-	)
-	fields <- c('sampler_health', 'sampler_health_iterations', 'tryErrorChecks', 'exact_fallbacks', move_fields)
+	move_fields <- 'uv_split_move'
+	fields <- c('sampler_health', 'sampler_health_iterations', 'tryErrorChecks', move_fields)
 	records <- lapply(chains, function(f) {
 		setNames(lapply(fields, function(nm) f[[nm]]), fields)
 	})
 	combined$sampler_diagnostics_by_chain <- records
-	# each chain adapts its own step sizes, so move diagnostics stay per chain
+	# move diagnostics stay per chain
 	for (nm in move_fields) combined[[nm]] <- NULL
 	hs <- lapply(chains, `[[`, 'sampler_health')
 	complete <- all(vapply(hs, is.data.frame, logical(1)))
@@ -163,12 +77,6 @@
 			combined$sampler_health <- total
 		}
 	}
-	fb <- lapply(chains, function(f) f[['exact_fallbacks']] %||% numeric(0))
-	fb_steps <- unique(unlist(lapply(fb, names)))
-	combined$exact_fallbacks <- setNames(
-		vapply(fb_steps, function(nm) sum(vapply(fb, function(x) if (nm %in% names(x)) x[[nm]] else 0, numeric(1))), numeric(1)),
-		fb_steps
-	)
 	counts <- lapply(chains, `[[`, 'tryErrorChecks')
 	named <- !any(vapply(counts, is.null, logical(1))) &&
 		all(vapply(counts, function(x) setequal(names(x), names(counts[[1L]])), logical(1)))
@@ -184,29 +92,6 @@
 		unlist(combined$tryErrorChecks[c('UV', 'G')]) / combined$sampler_health_iterations
 	} else NULL
 	combined
-}
-
-# abort on a numerical failure in either joint Hamiltonian kernel, which keep their own counters
-.lame_report_joint_sampler_health <- function(fit) {
-	fields <- c('marginal_move', 'dynamic_marginal_move')
-	failures <- vapply(fields, function(nm) {
-		move <- fit[[nm]]
-		if (is.null(move) || !'numerical_rejections' %in% names(move)) return(0)
-		unname(move['numerical_rejections'])
-	}, numeric(1))
-	bad <- failures > 0
-	if (any(bad)) {
-		labels <- paste0(fields[bad], ' (', failures[bad], ')')
-		cli::cli_abort(
-			c(
-				'Joint Hamiltonian trajectories failed numerically: {.val {labels}}.',
-				'i' = 'A trajectory that fails is rejected and the chain keeps its state, so it is not a draw from the posterior and no fit is returned. Valid prior-bound rejections have separate counts.'
-			),
-			class = 'lame_sampler_failure',
-			failures = failures
-		)
-	}
-	invisible(failures)
 }
 
 # quasi-separation check for binary probit fits: a fitted predictor beyond |8| (pnorm(-8) < 1e-15)
@@ -280,6 +165,63 @@
 		)
 	}
 	invisible(share)
+}
+
+# the separation warning of ame() on a binary network: the directions of the coefficients that the data do
+# not bound (.ae_coef_separation, the criterion of the fast route) over the intercept, the Xdyad slices and
+# the sender and receiver covariates. a direction on one dyadic covariate states the sd of its prior
+.ame_separation_warn <- function(Y, Xdyad, Xrow, Xcol, intercept, mode, symmetric, g, prior) {
+	if (!is.matrix(Y)) return(invisible(NULL))
+	nr <- nrow(Y); nc <- ncol(Y)
+	Xrow0 <- Xrow; Xcol0 <- Xcol
+	if (!is.null(Xdyad) && length(dim(Xdyad)) == 2L) Xdyad <- array(Xdyad, c(dim(Xdyad), 1L))
+	if (!is.null(Xdyad) && !(is.numeric(Xdyad) && identical(dim(Xdyad)[1:2], c(nr, nc)))) Xdyad <- NULL
+	node <- function(W, n) {
+		if (is.null(W) || !is.numeric(W)) return(NULL)
+		W <- as.matrix(W)
+		if (nrow(W) != n || !ncol(W)) return(NULL)
+		W
+	}
+	Xrow <- node(Xrow, nr)
+	Xcol <- if (isTRUE(symmetric)) NULL else node(Xcol, nc)
+	pd <- if (is.null(Xdyad)) 0L else dim(Xdyad)[3L]
+	nm_d <- if (pd) dimnames(Xdyad)[[3L]] %||% as.character(seq_len(pd)) else character(0)
+	stem <- function(W, sfx) if (is.null(W)) character(0) else paste0(colnames(W) %||% seq_len(ncol(W)), sfx)
+	nms <- c("intercept", nm_d, stem(Xrow, if (isTRUE(symmetric)) "_node" else "_row"), stem(Xcol, "_col"))
+	des <- .ae_sep_design(1 * (Y > 0), if (pd) Xdyad, Xrow, Xcol, symmetric, nms)
+	D <- des$D
+	if (!isTRUE(intercept)) D <- D[, -1L, drop = FALSE]
+	rec <- .ae_coef_separation(D, des$y)
+	if (!isTRUE(rec$separated)) return(invisible(rec))
+	for (v in rec$directions) {
+		cov_nm <- setdiff(names(v), "intercept")
+		k <- match(cov_nm, nm_d)
+		if (length(cov_nm) == 1L && !is.na(k)) {
+			xk <- Xdyad[, , k]
+			ok <- !is.na(Y) & !is.na(xk)
+			x1 <- xk[ok & Y > 0]
+			x0 <- xk[ok & !(Y > 0)]
+			above <- v[[cov_nm]] > 0
+			strict <- length(x1) && length(x0) && (if (above) min(x1) > max(x0) else max(x1) < min(x0))
+			dir_word <- paste0(if (strict) "" else "at or ", if (above) "above" else "below")
+			sep_sd <- .ame_separation_prior_sd(Y, Xdyad, Xrow0, Xcol0, intercept, mode, g, prior, k)
+			sd_txt <- if (is.finite(sep_sd)) paste0(", a normal with sd ", signif(sep_sd, 2L), ",") else ""
+			cli::cli_warn(c(
+				"{.arg Xdyad} covariate {.val {cov_nm}} separates the ties from the non-ties: every tie lies {dir_word} every non-tie on it.",
+				"i" = "The likelihood increases with its coefficient without a bound, so the data do not determine it: its posterior is its prior{sd_txt} carried out to where the dyads nearest the boundary are classified. Read its sign and the fitted probabilities, not its size.",
+				"i" = "The sampler draws the scale of the coefficients and additive effects exactly ({.code prior$binary_scale_move}), so the posterior does not depend on the number of sweeps."
+			), class = "lame_separation")
+		} else {
+			many <- length(cov_nm) > 1L
+			with_int <- if ("intercept" %in% names(v)) " (with the intercept)" else ""
+			cli::cli_warn(c(
+				"{if (many) 'Covariates' else 'Covariate'} {.val {cov_nm}} {if (many) 'separate' else 'separates'} the ties from the non-ties: along {if (many) 'a combination of their coefficients' else 'its coefficient'}{with_int} no observed cell bounds the likelihood.",
+				"i" = "The likelihood increases along it without a bound, so the data do not determine it: its posterior there is its prior, carried out to where the dyads nearest the boundary are classified. Read the signs and the fitted probabilities, not the sizes.",
+				"i" = "The sampler draws the scale of the coefficients and additive effects exactly ({.code prior$binary_scale_move}), so the posterior does not depend on the number of sweeps."
+			), class = "lame_separation")
+		}
+	}
+	invisible(rec)
 }
 
 # prior sd of the Xdyad coefficients `k` in ame() (Zellner g-prior when unipartite, N(0, g s20) when

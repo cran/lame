@@ -159,7 +159,13 @@ test_that("ame_als runs for binary and poisson families", {
 	Yp = matrix(rpois(625, 2), 25, 25); diag(Yp) = NA
 	for (fam in c("binary", "poisson")) {
 		Y = switch(fam, binary = Yb, poisson = Yp)
-		fit = ame_als(Y, R = 1, family = fam, verbose = FALSE)
+		# the networks have no latent product: the fit retires its column
+		expect_warning(
+			{
+				fit = ame_als(Y, R = 1, family = fam, verbose = FALSE)
+			},
+			class = "lame_als_retirement"
+		)
 		expect_s3_class(fit, "ame_als")
 		expect_true(all(is.finite(coef(fit))))
 		# both are empirical-Bayes variational fits
@@ -170,9 +176,9 @@ test_that("ame_als runs for binary and poisson families", {
 # input validation and clear errors
 
 test_that("unsupported families raise informative errors", {
-	# ordinal inference goes through MCMC; cbin and frn have no ALS likelihood
+	# ordinal inference goes through MCMC
 	d = sim_ame(n = 15, Tt = 1, seed = 17)
-	for (fam in c("ordinal", "cbin", "frn")) {
+	for (fam in c("ordinal")) {
 		expect_error(
 			ame_als(d$Ylist[[1]], family = fam, verbose = FALSE),
 			"not supported"
@@ -1067,7 +1073,13 @@ test_that("the moving-block bootstrap draws contiguous blocks", {
 	Yl = lapply(seq_len(Tt), function(t) {
 		m = matrix(rnorm(n * n), n, n); diag(m) = NA; m
 	})
-	fit = lame_als(Yl, R = 1, family = "normal", verbose = FALSE)
+	# noise has no latent product: the fit retires its column
+	expect_warning(
+		{
+			fit = lame_als(Yl, R = 1, family = "normal", verbose = FALSE)
+		},
+		class = "lame_als_retirement"
+	)
 	b1 = ame_als_bootstrap(
 		fit,
 		R = 40,
@@ -1244,24 +1256,15 @@ test_that("a zero observation weight is equivalent to a missing cell", {
 	expect_equal(f_zero$a, f_miss$a, tolerance = 1e-6)
 })
 
-test_that("IRLS refuses a certified completely separated binary network", {
+test_that("a covariate that separates a binary logit network has a finite estimate under the coefficient prior", {
 	set.seed(112)
 	n = 30
 	Xd = matrix(rnorm(n * n), n, n)
 	Y = 1 * (Xd > 0); diag(Y) = NA
-	for (lk in c("logit", "probit")) {
-		expect_error(
-			ame_als(
-				Y,
-				Xdyad = Xd,
-				R = 0,
-				family = "binary",
-				link = lk,
-				verbose = FALSE
-			),
-			class = "lame_als_separation"
-		)
-	}
+	fit = suppressWarnings(ame_als(Y, Xdyad = Xd, R = 0, family = "binary", link = "logit", verbose = FALSE))
+	expect_true(fit$converged)
+	expect_true(all(is.finite(coef(fit))) && all(is.finite(sqrt(diag(vcov(fit))))))
+	expect_gt(coef(fit)[2], 1)
 })
 
 test_that("vcov uses the IRLS weights for an IRLS fit", {
@@ -1354,6 +1357,8 @@ test_that("binary R>0 IRLS does not run away on a null-latent DGP", {
 				verbose = FALSE
 			)
 		))
+		# the fitted state, columns without product included (the report drops them, .ae_drop_empty_columns)
+		f = lame:::.ae_product_restore(f, state = FALSE)
 		O = tcrossprod(f$U, f$V)
 		slopes[s] = unname(coef(f)[2]); vars[s] = var(O[row(O) != col(O)])
 	}
@@ -1385,6 +1390,8 @@ test_that("binary R>0 IRLS recovers real latent structure without collapse", {
 				verbose = FALSE
 			)
 		))
+		# the fitted state, columns without product included (the report drops them, .ae_drop_empty_columns)
+		f = lame:::.ae_product_restore(f, state = FALSE)
 		O = tcrossprod(f$U, f$V)
 		off = row(O) != col(O)
 		cors[s] = cor(O[off], O0[off]); vars[s] = var(O[off])
@@ -1413,6 +1420,8 @@ test_that("poisson R>0 IRLS shrinks the null latent variance", {
 				verbose = FALSE
 			)
 		))
+		# the fitted state, columns without product included (the report drops them, .ae_drop_empty_columns)
+		f = lame:::.ae_product_restore(f, state = FALSE)
 		# a null product is reported below the information threshold, shrunk, with cell sds wider than the product
 		info = f$eb$variational$information
 		expect_lt(info[["signal_per_loading"]], info[["threshold"]])

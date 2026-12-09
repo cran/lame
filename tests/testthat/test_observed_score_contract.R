@@ -3,7 +3,7 @@ skip_on_cran()
 score_contract_private = function(name) get(name, envir = environment(lame::lame), inherits = TRUE)
 
 test_that("observed exact rank and cap score requests refuse the wrong likelihood", {
-	for (family in c("cbin", "frn", "ordinal")) {
+	for (family in c("ordinal")) {
 		expect_error(
 			score_contract_private(".lame_validate_score_request")(family, "data_induced", "observed_exact", TRUE),
 			class = "lame_observed_score_unsupported"
@@ -57,13 +57,6 @@ test_that("the complete saved predictor includes all contemporaneous components 
 	for (t in seq_len(nt)) for (i in seq_len(n)) for (j in seq_len(m)) {
 		ref = sum(X[[t]][i, j, ] * beta[t, ]) + a[i, t] + b[j, t] + sum(U[i, , t] * G[, 1, t]) * V[j, 1, t] + offset[i, j, t]
 		expect_equal(actual[i, j, t], ref, tolerance = 1e-14)
-	}
-	Xs = lapply(seq_len(nt), function(t) array(rnorm(n * n * p), c(n, n, p)))
-	bs = matrix(rnorm(n * nt), n, nt); Vs = array(rnorm(n * 2 * nt), c(n, 2, nt))
-	for (active in c(FALSE, TRUE)) {
-		raw = score_contract_private(".lame_saved_predictor")(Xs, beta, a, bs, U, Vs, rank_active = active)
-		sym = score_contract_private(".lame_saved_predictor")(Xs, beta, a, bs, U, Vs, rank_active = active, symmetric = TRUE)
-		for (t in seq_len(nt)) expect_equal(sym[, , t], (raw[, , t] + t(raw[, , t])) / 2, tolerance = 0)
 	}
 })
 
@@ -143,8 +136,7 @@ test_that("LOO guards latent, approximate, correlated and legacy scores explicit
 	expect_error(waic(fit), class = "lame_loo_contract_missing")
 	bad = list(
 		contract(method = "augmented"),
-		contract(family = "cbin", method = "observed_ghk"),
-		contract(family = "ordinal", cut = "data_induced", method = "observed_ghk"),
+		contract(family = "ordinal", cut = "data_induced", method = "observed_approx"),
 		contract(dcor = TRUE),
 		contract(rho = .3)
 	)
@@ -219,9 +211,8 @@ test_that("beta-only AME scores do not invent a rank or actor block", {
 	expect_equal(score_contract_private(".ame_compute_log_lik_post_hoc")(fit, Y, "binary"), ll, tolerance = 0)
 })
 
-test_that("short ordinal intervals retain their original width in scores and Cowles target", {
+test_that("short ordinal intervals retain their original width in scores", {
 	fn = score_contract_private(".lame_explicit_ordinal_loglik")
-	marginal = score_contract_private(".ord_marginal_loglik")
 	for (w in c(1e-4, 1e-12, 1e-20, 1e-100)) for (eta in c(0, -40, 40)) {
 		# independent change of variables z = w*t on the unshifted cut interval
 		ref = dnorm(-eta, log = TRUE) + log(w) + log(
@@ -235,20 +226,15 @@ test_that("short ordinal intervals retain their original width in scores and Cow
 		)
 		actual = fn(2, eta, c(0, w), c(1, 2, 3))
 		expect_equal(actual, ref, tolerance = 1e-12)
-		expect_equal(marginal(c(-Inf, 0, w, Inf), eta, 2), ref, tolerance = 1e-12)
 	}
 	expect_equal(fn(2, 1e6, c(0, 1e-20), c(1, 2, 3)), dnorm(-1e6, log = TRUE) + log(1e-20), tolerance = 1e-14)
 	expect_identical(score_contract_private("log_phi_diff")(Inf, -Inf), 0)
-	# the Cowles acceptance log ratio is finite for these valid proposals
-	before = marginal(c(-Inf, 0, 1e-20, Inf), c(0, -40, 40), rep(2, 3))
-	after = marginal(c(-Inf, 0, 2e-20, Inf), c(0, -40, 40), rep(2, 3))
-	expect_equal(after - before, 3 * log(2), tolerance = 1e-12)
 })
 
 
 test_that("public rank scoring requests fail with actionable typed contracts", {
 	Y = matrix(rep(c(0, 1), 18), 6, 6);diag(Y) = NA
-	for (family in c("cbin", "frn", "ordinal")) {
+	for (family in c("ordinal")) {
 		expect_error(
 			suppressWarnings(ame(
 				Y,
@@ -282,23 +268,3 @@ test_that("public rank scoring requests fail with actionable typed contracts", {
 })
 
 
-test_that("explicit approximate AME diagnostics never become observed LOO", {
-	Y = matrix(rep(c(0, 1), 18), 6, 6);diag(Y) = NA
-	fit = suppressWarnings(ame(
-		Y,
-		family = "cbin",
-		R = 0,
-		nscan = 4,
-		burn = 2,
-		odens = 1,
-		verbose = FALSE,
-		gof = FALSE,
-		save_log_lik = TRUE,
-		log_lik_method = "observed_approx"
-	))
-	expect_identical(fit$log_lik_method, "observed_approx")
-	expect_identical(fit$log_lik_contract$response_scale, "approximate_proxy")
-	expect_false(fit$log_lik_contract$factorization$valid_for_loo)
-	expect_error(loo(fit), class = "lame_loo_factorization_unsupported")
-	expect_true(is.matrix(read_log_lik(fit)))
-})

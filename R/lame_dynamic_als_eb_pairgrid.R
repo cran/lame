@@ -222,20 +222,20 @@
 # the columns of a table (the information functions and the functions of the four outcomes)
 .lde_pair_tab_cols <- 40L
 
-# the family of tables of a plan's grid at the Chebyshev-Lobatto nodes of
-# [rho - h, rho + h]; one exact table when the family is off, for |rho| > 0.9, or beyond
-# options(lame.pair_family_bytes)
+# tables of a plan's grid at the Chebyshev-Lobatto nodes of [rho - h, rho + h]; one exact table
+# when the family is off, for |rho| > 0.9, or when the family would exceed 3e8 bytes
 .lde_pair_family <- function(plan, rho, vmask, threads, tier) {
 	N <- plan$N
-	# refuse a table of more than 2 GB (the positions reproduce the panel exactly)
+	# a table of more than 2 GB needs predictors of order 1e6: a diverged state, which the reweighting
+	# loop that met it ends at its last accepted iterate (termination "diverged predictor")
 	if (as.double(N)^2 * .lde_pair_tab_cols * 8 > 2e9) {
-		cli::cli_abort(c(
-			"The pair quadrature needs a table of {N} x {N} nodes: the noise of the predictors is too wide.",
-			"i" = "The positions or factors reproduce the panel exactly (their scale is not identified); lower {.arg R} or fit with {.code dcor = FALSE}."
+		stop(structure(
+			class = c("lame_lde_diverged", "error", "condition"),
+			list(message = paste0("The pair quadrature would need a table of ", N, " x ", N, " nodes: the cell predictors diverged."), call = NULL)
 		))
 	}
 	n <- if (!.lde_pair_family_on()) 1L else if (tier <= 1L) 4L else 6L
-	if (n > 1L && (abs(rho) > 0.9 || n * as.double(N)^2 * .lde_pair_tab_cols * 8 > getOption("lame.pair_family_bytes", 3e8))) n <- 1L
+	if (n > 1L && (abs(rho) > 0.9 || n * as.double(N)^2 * .lde_pair_tab_cols * 8 > 3e8)) n <- 1L
 	xmax <- plan$cc * sinh(max(abs(plan$klo), abs(plan$khi)) * plan$du)
 	h <- if (n > 1L) min(if (tier <= 1L) 0.012 else 0.015, 0.05 * (1 - abs(rho)), 2 / xmax) else 0
 	if (n > 1L) {

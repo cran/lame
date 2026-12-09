@@ -40,9 +40,9 @@ single slice named after the argument expression, so
 \code{Xdyad = distance} yields the coefficient \code{distance_dyad}, the
 same name \code{\link{ame}} gives it.}
 
-\item{Xrow}{an \code{n_row x pr} matrix of row/sender covariates, or \code{NULL}.}
+\item{Xrow}{an \code{n_row x pr} matrix of row/sender covariates, or \code{NULL}. In a symmetric model (\code{symmetric = TRUE}) each node covariate enters a dyad through both of its actors.}
 
-\item{Xcol}{an \code{n_col x pc} matrix of column/receiver covariates, or \code{NULL}.}
+\item{Xcol}{an \code{n_col x pc} matrix of column/receiver covariates, or \code{NULL}. In a symmetric model a node covariate may be given in \code{Xrow}, in \code{Xcol} or in both, and each distinct covariate enters once, as \code{<name>_node}.}
 
 \item{R}{integer dimension of the multiplicative effects (default \code{0}).
 \strong{The covariate coefficients are conditional on this choice.} The
@@ -53,7 +53,7 @@ increases. Comparing against an \code{R = 0} fit is a useful check on
 whether the covariate story is being driven by the latent rank.}
 
 \item{family}{one of \code{"normal"}, \code{"binary"}, or
-\code{"poisson"}. The rank and censoring families are MCMC-only.}
+\code{"poisson"}. The ordinal family is MCMC-only.}
 
 \item{mode}{\code{"unipartite"} (square) or \code{"bipartite"} (rectangular).}
 
@@ -64,12 +64,16 @@ panel, its first period), as in \code{\link{ame}} and \code{\link{lame}}.}
 
 \item{max_iter}{maximum number of block coordinate descent iterations
 (default 200), and maximum number of outer reweighting steps for IRLS. A
-fit that does not settle within it is an error (class
-\code{"lame_als_convergence"}). A reweighting step runs at most five
+fit that does not settle within it follows the rank rule of
+\strong{Choosing the rank} in \code{\link{ame_als}} (a retired column, or a warning of class
+\code{"lame_als_unsettled"}); with \code{max_iter} below 200 a stop at
+the limit is not retired but continued, then returned at its last iterate with that warning. A reweighting step runs at most five
 sweeps (it refreshes the weights, the Laplace correction and the variance
 updates after them). The variational stage runs at most
-\code{2 * max_iter} iterations. A fit whose iteration does
+\code{20 * max_iter} iterations (\code{2 * max_iter} with
+\code{options(lame.eb_scale = "plugin")}). A fit whose iteration does
 not settle retires its weakest latent column and fits the next rank down
+when that fit's lower bound is at least as high
 (see \strong{A rank the data do not support}); a \code{max_iter} below 200
 disables that for an iteration that merely ran out of it.}
 
@@ -109,14 +113,21 @@ determinant of their information and the hyperprior of their covariance
 always favours the least-shrunk optimum, the one with the largest scales.
 The criterion (\code{multistart_criterion}), its value for each start
 (\code{multistart_sse}; the objective includes the hyperprior, which
-\code{objective} leaves out), each start's observed-data deviance
-(\code{multistart_deviance}), its distance from the kept start
+\code{objective} leaves out), each start's observed-data deviance at its
+posterior mode (\code{multistart_deviance}; \code{deviance} is that of the
+reported fit), its distance from the kept start
 (\code{multistart_distance}) and its convergence are recorded. The
 distance is the squared difference of the two fitted linear predictors,
 weighted by the mean of the two IRLS weights and summed over the observed
 cells: an approximation of the change in the deviance between the two
-fits. The fit warns of materially different local optima when a converged
-start is more than one deviance unit away from the kept one. Starts that end at the same fitted
+fits. When a converged start is more than one deviance unit away from the
+kept one, the best such start is refined as the kept start was and its
+reported coefficients are compared with the kept fit's: the fit warns of
+materially different local optima (class \code{"lame_als_multistart"}),
+saying how many standard errors apart they are, only when some coefficient
+differs by more than 0.1 of its standard error (or the alternative could not
+be refined). Starts at different modes usually refine to the same reported
+fit, and then the fit does not warn. Starts that end at the same fitted
 values can still differ in the penalised objective, which depends on the
 scales of the factors, and those settle more slowly than the fitted values
 (the Laplace marginal likelihood differs far less); that difference does
@@ -183,13 +194,14 @@ closed form (see \strong{Dyadic correlation of normal data} in Details; it
 costs 1.3 to 1.6 times the independent-cell fit). A fit
 that has no pair likelihood (undirected and bipartite networks) keeps its own estimate of
 \code{rho}; an explicit \code{dcor = TRUE} with the logit link is an error,
-because the latent correlation is that of normal errors. The pair
+because the latent correlation is that of normal errors.
+The fast route holds the correlation off the boundary with a prior of density proportional to \eqn{1 - \rho^2}{1 - rho^2}; the samplers' prior is flat. The pair
 likelihood of a binary or count fit costs 1 to 2.5 times the independent-cell fit for one period and
 2 to 4.5 times for four, in proportion to the number of dyads and periods;
 \code{dcor = FALSE} is the fast path for very large networks. A directed
 normal network whose reciprocal pairs are
 all exactly equal (an undirected network given as a directed one) has an
-improper posterior for the correlation under the prior of the samplers, and
+improper posterior for the correlation under the fast route's prior, and
 is refused as \code{\link{ame}} refuses it (class
 \code{"lame_improper_normal_reciprocity"}): fit it with \code{symmetric = TRUE},
 or with \code{dcor = FALSE}.}
@@ -199,7 +211,8 @@ inverse-gamma prior of the variance of the noise of a Poisson or a normal fit (o
 by default a normal response has the variance of the observed responses, the prior \code{\link{ame}} and
 \code{\link{lame}} draw it under, and a count has no scale on the variance (zero degrees of freedom,
 so no value pulls it). The other keys of the
-samplers' prior list have no counterpart in the estimators; they are reported and ignored. The prior of the
+samplers' prior list have no counterpart in the estimators: any of them, and \code{s20} on a binary fit, is an
+error of class \code{"lame_prior_unused"}. The prior of the
 multiplicative effects of a directed network is the samplers' default (\code{\link{ame}}, \code{Suv0}
 and \code{kappa0}).}
 }
@@ -243,8 +256,8 @@ penalty. A changing empirical factor
 variance means successive penalized objective values need not decrease;
 a step is also accepted when it lowers the residual of
 the estimating equations that the checks evaluate. A fit
-that does not pass the checks within \code{max_iter} is an error of class
-\code{"lame_als_convergence"}: no fit is returned.
+that does not pass the checks within \code{max_iter} follows the rank rule
+of \strong{Choosing the rank}.
 A part of the fit that could not be computed (an evidence, a covariance
 term) is named, with its first error, in \code{numerical_failures} and in a
 warning of class \code{"lame_als_numerical_fallback"}; a step that took an
@@ -295,7 +308,13 @@ the scale of the prior of the factors (\code{"cavity"} or
 columns of a bipartite or undirected fit), the correlation \code{rho} of
 the sender and receiver position of an actor (directed) and \code{sd_log},
 the standard deviation of the log scale that \code{vcov()} carries;
-\code{start}, \code{mode_log_marginal}),
+\code{start}, \code{mode_log_marginal}; \code{uncertainty_terms}, which
+refits gave each refit term of the standard errors, \code{scale} (the
+factor-prior scale) and \code{components} (the variance components of a
+binary fit): \code{"first try"}, \code{"retry"} (half the step, four times
+the iteration budget), \code{"dropped"} (left out, with the warning
+\code{"lame_als_numerical_fallback"}) or \code{"not run"} (latent factors
+that fit observed cells with probability 1)),
 \code{factor_posterior}, the covariances of the posterior of the factor
 rows (arrays \code{Sig} and \code{Om}, or \code{Sig} and the factor
 \code{F} with its signs \code{sg} for an undirected fit; the cavity
@@ -310,11 +329,22 @@ likelihood in it, the number of dyads with both cells observed
 \code{n_pairs}, the nodes a side of the quadrature \code{quad} (zero for a normal pair, which has none), the rules
 the quadrature was refined to after a stall \code{refined} (empty where it was not) and the
 expected cross weights of the pairs; \code{retirement}, present only when columns were retired: a list
-with the \code{requested_rank}, the \code{effective_rank}, whether the fit
+with the \code{requested_rank}, the \code{effective_rank} (the columns reported), the
+\code{fitted_rank} and its \code{empty_columns} (columns without product dropped from the report,
+whose fitted state is kept in \code{dropped}), whether the fit
 of the effective rank \code{settled}, and \code{steps}, one record per
 retired column (the \code{rank} it was retired at, its \code{column},
 its \code{strength} and \code{share} of the strongest column, and the
-\code{stage} and \code{termination} of the iteration that did not settle);
+\code{stage}, \code{termination} and \code{iterations} of the iteration that did not settle, and
+the \code{reason}: \code{"lower bound"}, the next rank down scored at least as high, or
+\code{"not formed"}, the rank scored higher but its estimates could not be formed, or
+\code{"bootstrap"}, the rank scored higher but the call asks for a bootstrap, which needs a settled fit,
+or \code{"no product"}, the columns of a settled rank carry no product and are dropped from the report
+with no refit, \code{refit = FALSE});
+\code{unsettled}, present only when the fit is the last iterate of a rank that did not
+settle: its \code{rank}, \code{iterations}, \code{stage}, \code{termination}, and the lower
+bounds of that rank (\code{elbo}) and of the next rank down (\code{elbo_lower}, \code{NA}
+when that rank has none), and \code{lower = "none"} when no lower rank was compared;
 for a normal fit, \code{ve}, the variance of the
 noise (also \code{VC["ve"]} and \code{fit$s2}) and \code{ve_prior}, the degrees of freedom and
 the scale of its prior; and, for a Poisson fit, \code{ve},
@@ -342,6 +372,13 @@ for the kept start. A kept \code{UVPM} of no size, when the factors of the
 starts shrink to nothing, is measured against
 \code{sqrt(.Machine$double.eps)}, so that starts that agree there are at
 distance zero. The surfaces themselves are not stored.
+When a converged start ended more than one deviance unit from the kept one,
+\code{multistart_alternative} holds the best such start (\code{start}), its
+distance and criterion excess (\code{distance}, \code{excess}), the
+coefficients it reports once refined (\code{coefficients}), their difference
+from \code{coef(fit)} in the kept fit's standard errors (\code{se_difference},
+\code{max_se_difference}), the \code{tolerance} (0.1) and whether the fit
+warned (\code{warned}).
 The variance-component vector has five descriptive entries:
 \describe{
 \item{\code{va}, \code{vb}}{variances of the sender and receiver
@@ -436,11 +473,12 @@ and a weighted low-rank update for the multiplicative factors \eqn{(U, V)}
 via SVD (eigen-decomposition when \code{symmetric = TRUE}). The weighting
 makes the multiplicative step correct for unbalanced longitudinal panels
 (dyads observed at unequal numbers of time points); severely unbalanced
-panels converge in more iterations. A fit that does not settle is refused
-with an error of class \code{"lame_als_convergence"}: the message gives the
-state it stopped in (iteration limit, or no step that lowers the objective),
-the score against its threshold, and the remedy. The last iterate is not
-returned.
+panels converge in more iterations. A fit that does not settle is handled
+by the rank rule of \strong{Choosing the rank} below: its weakest column is
+retired, or it is continued from its last iterate and, when it still does not
+settle, that iterate is returned with a warning of class \code{"lame_als_unsettled"}
+whose message gives the state it stopped in (iteration limit, or no step that
+lowers the objective) and the remedy.
 
 A normal response is fitted by the empirical-Bayes estimator of
 \strong{Normal data (the Gaussian empirical-Bayes estimator)} below.
@@ -469,7 +507,10 @@ is the actor's effects less the part its node covariates explain (the
 node-covariate coefficients are fixed effects of the prior mean, as in the
 MCMC model); the factor block is the penalised ridge above, whose scales are
 updated by EM from the posterior second moments of the factors, an undirected
-fit's too. At every
+fit's too, except that a bipartite fit holds its receiver factor at unit scale,
+the prior of its variational stage below, and updates only the sender scales
+(with both scales free the product can move along \eqn{U c}, \eqn{V / c} at
+almost no cost and the mode drifts). At every
 reweighting step the intercept, the coefficients and all the effects are
 solved jointly and exactly from dyad-level sums, in one dense system with no
 centring step. (2) \eqn{\Sigma_{ab}}{Sigma_ab} is updated by an EM step from the
@@ -486,6 +527,12 @@ get the same cell correction, so one objective, the penalised deviance plus
 that log determinant, is descended. This stage is what
 \code{fit$irls_diagnostics} certifies and what the marginal likelihood
 \code{fit$eb$log_marginal} (see \strong{Choosing the rank}) is evaluated at.
+The mode of a binary directed one-mode fit at a latent rank starts from the rank-0 mode,
+with its factors at the leading singular pairs of that mode's working residual averaged over
+the periods with the reweighting weights (the other starts of \code{multistart} keep their
+random factors and start from the same rank-0 mode); a start from the rank scores with the
+factor ridge at the prior scale shrinks a product of moderate strength to zero, which the
+alternating update does not leave.
 
 \strong{Variational posterior (the values an empirical-Bayes fit reports).}
 The mode is the starting point of the second stage, not its result. The mode
@@ -510,19 +557,20 @@ second moment of the other side (mean product plus covariance). The means
 and these covariances are the stationary point of one objective, the expected
 log likelihood less the Kullback-Leibler divergence to the prior, at the scale
 of the prior of the factors; the step of the iteration is halved when the
-objective would fall, which leaves the fixed point unchanged. A fit without a
+objective would fall; a normal fit whose steps contract slowly starts each
+iteration from the combination of its last iterates whose residuals cancel
+best (Anderson mixing) and returns to the plain steps where that does not
+help. Neither changes the fixed point. A fit without a
 latent rank is variational too (the effects only). \code{fit$eb$estimator}
 says which estimator produced the values (\code{"variational"}, or
 \code{"laplace"} for the mode alone), \code{fit$eb$variational} records the
 iteration (convergence, stop reason, number of iterations, the largest step a
 full update would still take, the lower bound and its parts, and the scale of
 the prior of the factors) and \code{fit$eb$factor_posterior} the covariances.
-A fit whose mode or whose iteration stops short of its fixed point is not
-returned: the call stops with an error of class
-\code{"lame_als_convergence"} that reports the state and the remedy (a
-smaller rank, a larger \code{max_iter}, or \code{\link{ame}} /
-\code{\link{lame}}); the values of an iteration that has not settled are
-never reported as the estimate, nor replaced by the mode.
+A fit whose mode or whose iteration stops short of its fixed point follows the
+rank rule below: a column is retired, or the last iterate of the rank is
+returned with a warning of class \code{"lame_als_unsettled"} that says which
+stage stopped and why (\code{fit$eb$unsettled}); it is never replaced by the mode.
 
 \strong{The scale of the prior of the factors.} The rows of the factors have
 a Gaussian prior whose covariance the data inform weakly where there are few
@@ -597,9 +645,8 @@ of the factors are those of the pair probability integrated over the predictors
 (a bivariate normal probability in closed form), and \eqn{\rho} is estimated
 with the other hyperparameters: at every iteration it moves to the posterior
 mean of the quadratic approximation of the expected log likelihood in
-\eqn{\rho} under the prior of the samplers, \eqn{2\,\mathrm{Beta}(2, 2) - 1}
-(density proportional to \eqn{1 - \rho^2}), the one \code{\link{ame}} and
-\code{\link{lame}} share and the fast fit takes from the same source. The
+\eqn{\rho} under the fast route's prior, \eqn{2\,\mathrm{Beta}(2, 2) - 1}
+(density proportional to \eqn{1 - \rho^2}). The
 value is \code{fit$VC["rho"]}, its posterior standard
 deviation and the method are in \code{fit$rho_estimation}, and the
 record of the pair model (the correlation, its score and curvature, the
@@ -680,9 +727,12 @@ is what \code{fit$fitted}, \code{fit$YPM}, \code{fitted()} and \code{predict()} 
 plug-in mean, as the samplers report it; the posterior predictive mean of a count is not
 finite in this model, and \code{plug_in = FALSE} returns the value the integration over the
 predictor gives, \eqn{e^{m + (v + v_e) / 2}}{exp(m + (v + ve) / 2)}).
-A network without a count above zero has no finite log rate, and a dyadic covariate
-of one sign that is non-zero only where every count is zero has no finite coefficient:
-both are refused (class \code{"lame_als_separation"}). Rank evidence
+A network without a count above zero has no finite log rate and is refused (class
+\code{"lame_als_separation"}). The coefficients carry the samplers' Zellner prior, as those of
+a binary fit do, so a covariate that the counts do not bound (one of one sign that is non-zero
+only where every count is zero) gets a finite coefficient and a standard error from the prior,
+and the fit warns (class \code{"lame_als_separation"}) and records it in
+\code{fit$eb$coef_separation}. Rank evidence
 (\code{fit$eb$log_marginal}) is the Laplace value of the Poisson-lognormal model.
 
 \strong{Dyadic correlation of counts.} A directed count network with
@@ -789,7 +839,7 @@ cells of a dyad as one bivariate normal observation with covariance
 \eqn{[[1, -\rho], [-\rho, 1]] / (s^2 (1 - \rho^2))}{[[1, -rho], [-rho, 1]] / (s2 (1 - rho^2))}, whose cross weight enters the equations of
 the coefficients and of the effects (the estimates are generalised least squares), the rows of the factors see the exact score of
 the pair, the cavity weights of the factor scale are those of the pair density integrated over the predictors, and
-\eqn{\rho}{rho} takes its posterior mean under the prior of the samplers (density proportional to \eqn{1 - \rho^2}{1 - rho^2}), computed on a
+\eqn{\rho}{rho} takes its posterior mean under the fast route's prior (density proportional to \eqn{1 - \rho^2}{1 - rho^2}), computed on a
 fine grid from the sufficient statistics of the pairs and not by a quadratic approximation. The variance of the noise is estimated from
 the whitened pairs. The value is \code{fit$rho} (\code{fit$VC["rho"]}), its posterior standard deviation and method are in
 \code{fit$rho_estimation}, and the record of the pair model in \code{fit$eb$pair}. \code{dcor = FALSE} fits independent
@@ -845,8 +895,9 @@ undirected one have the variance of the response as the variance of theirs. So t
 the effects and the product of \code{c * y} are \code{c} (or \code{c^2}) times those of \code{y} to 1e-13 for \code{c} of
 1e-3 and 1e3, an undirected panel without factors to 5e-5 (its stop rule), and the standard errors, which carry two refits
 of the scale of the factors, to 1e-3. A response
-without variation, or with a standard deviation outside 1e-6 to 1e8, is refused with the remedy (classes \code{"lame_als_data"} and
-\code{"lame_als_scale"}).
+without variation is refused with the remedy (class \code{"lame_als_data"}); one with a standard deviation outside 1e-6
+to 1e8, beyond the conditioning of the compiled updates, is fitted in units of its standard deviation and returned in
+its own units (\code{fit$meta$response_scale} records the divisor).
 
 \strong{Validation of normal fits.} Against the samplers' posterior means (55 simulated networks of 30 to 50 actors a side,
 directed, undirected and bipartite, ranks 0 to 3, 38 against \code{\link{ame}} and 17 against \code{\link{lame}} fits, 12 of one
@@ -893,9 +944,20 @@ for its small values) and the sums over the panel that its equations need run
 in compiled code; the reference implementations are kept in R and agree with
 the kernels to rounding (typically 1e-12, and 1e-9 at worst on realistic
 predictors). The kernels split their cells and pairs over OpenMP threads where
-the platform has them: \code{options(lame.als_threads = k)} sets the
-number of threads (default 1), and the estimates do not depend on it. Do not
-combine threads with forked workers such as \code{parallel::mclapply()}. The
+the platform has them: by default as many as the cores left free
+(\code{getOption("lame.cores")} if set and otherwise all cores but one, at
+most 8; while the chains of \code{\link{ame}}
+or \code{\link{lame}} run, the share of a chain, at most 4), and
+\code{options(lame.als_threads = k)} sets \code{k}; the estimates do not
+depend on it. Threads and workers together stay within 2 while \code{R CMD check}
+runs and within \code{OMP_THREAD_LIMIT} when that is a positive whole number. The starts of \code{multistart} and the replicates of a
+bootstrap run on forked workers on Unix, at most one per start or replicate,
+as many as the cores left free up to 8 (up to \code{k} with
+\code{options(lame.cores = k)}), and one after another on Windows and inside a
+forked process; the estimates do not depend on the number of workers. In
+a forked worker
+(\code{parallel::mclapply()}, the chains of \code{\link{ame}} and
+\code{\link{lame}}, the workers above) the kernels run on one thread. The
 dense solves of the effect step (a Cholesky inverse of the stacked
 sender and receiver effects, 600 by 600 at 300 actors) are the cost of a large
 panel and run in the BLAS of the R installation, whose speed sets that cost.
@@ -917,6 +979,20 @@ scale (the sampler's covariance of the rows is a full matrix, with 10 free
 parameters at \eqn{R = 2}); \code{options(lame.eb_scale_uncertainty = FALSE)}
 leaves it out.
 
+A binary fit's standard errors also carry the uncertainty of its variance
+components \eqn{\phi} (the covariance of the actor effects and, when it is
+estimated, the dyadic correlation): the coefficients are those at the estimated
+\eqn{\phi}, so the covariance gains \eqn{J \Sigma_\phi J'} with
+\eqn{J = d\theta / d\phi} from refits at each component moved by \eqn{\pm 0.15}
+of its size with \eqn{\phi} held, and \eqn{\Sigma_\phi} the inverse of the
+curvature of the bound in \eqn{\phi} (the correlation's own variance that of
+its posterior); \code{options(lame.eb_scale_uncertainty = FALSE)} leaves this
+out as well. When the refits of either term fail (one does not converge, or the
+curvature is not positive), they are run once more at half the step with four
+times the iteration budget; a term whose second refits fail too is left out, with
+the warning of class \code{"lame_als_numerical_fallback"}. Which of these gave each
+term is recorded in \code{fit$eb$variational$uncertainty_terms}.
+
 \strong{A rank the data do not support.} A sparse count network at a rank above
 what it supports (or a network with no signal at all) leaves the iteration at that rank
 with no stationary point the data determine: a column the data barely inform keeps a
@@ -931,17 +1007,59 @@ quadrature as often as of the data: a stall of the pair rule is first refined, t
 and then to nine nodes a side, from the state it reached (\code{fit$eb$pair$refined}). An
 iteration that is still not settled retires its weakest column, the one with the smallest
 norm of the product \eqn{\|u_k\| \|v_k\|} (the smallest \eqn{|l_k|} of an undirected fit),
-and the fit of the next rank down starts from the other columns; this repeats while the
-iteration does not settle. The fit is the one of the rank it reached: \code{fit$R} is that
+when the fit of the next rank down, which starts from the other columns, has a variational
+lower bound at least as high; this repeats while the iteration does not settle. A rank whose
+lower bound is above that of the next rank down keeps its columns: when its coefficients,
+standard errors, positions and fitted values can all be formed and are finite at its last
+iterate, that iterate is the fit, with a warning of class \code{"lame_als_unsettled"} that
+names the stage that stopped (the posterior mode or the variational refinement) and why (the
+iteration limit, or no improving step) and, after an iteration limit, says that a larger
+\code{max_iter} continues the fit. A binary fit whose latent factors fit observed cells
+with probability 1 that the rest of its predictor does not is separated there (the count is
+\code{fit$eb$unsettled$separated}): the warning says so and points to a lower rank or the
+sampler. \code{fit$eb$unsettled} records it, \code{fit$converged} is \code{FALSE}, and the
+Laplace evidence \code{fit$eb$log_marginal}, defined at a settled mode (for a normal fit, at
+the settled noise variance of the variational stage), is \code{NA} when the posterior mode
+did not settle or the family is normal. When some of them cannot be formed, or the call asks for
+a bootstrap (\code{bootstrap > 0}, which needs a settled fit), the fit of the next
+rank down, already computed, is returned (and the rule goes on from it), with a retirement
+message that says the rank did not converge. The fit is the one of the rank it reached: \code{fit$R} is that
 rank, \code{fit$R_requested} the rank asked for, \code{fit$eb$retirement} the record, and
 the evidence, the standard errors and the factors are those of the effective rank;
-the fit says so with a message of class \code{"lame_als_retirement"} when it is made, and
+the fit says so with a warning of class \code{"lame_als_retirement"} when it is made, and
 \code{print()} and \code{summary()} say what was retired. A fit that still does not settle
-with no column left is refused with an error of class \code{"lame_als_convergence"} that
-names the rank asked for, and so is one that ran out of a \code{max_iter} below the default
-of 200 (a bound the caller chose: the iteration may only need more steps, so it is not
-reduced in rank). A count network of 40 actors at rank 3 settles by retiring a
+with no column left, or that ran out of a \code{max_iter} below the default of 200 (a bound
+the caller chose: the iteration may only need more steps, so it is not reduced in rank), is
+continued from its last iterate: an unsettled posterior mode with its reweighting map relaxed,
+halving the relaxation until it settles (\code{fit$irls_diagnostics$relaxed}), and a
+refinement stopped at its iteration limit with five times its budget
+(\code{fit$eb$variational$extended}). One that still does not settle is returned at its last
+iterate with the warning \code{"lame_als_unsettled"} and the record \code{fit$eb$unsettled}
+(\code{lower = "none"}); it is refused (class \code{"lame_als_convergence"}) only when its
+estimates and standard errors cannot be formed there. A count network of 40 actors at rank 3 settles by retiring a
 column (rank 2).
+
+A rank that settles with columns that carry no product (every cell of \eqn{u_k v_k'} below
+\eqn{10^{-4}} on the scale of the linear predictor, or \eqn{10^{-4}} standard deviations of the
+response for a normal fit, whose product is in the units of the response) is not refitted: its estimates, standard
+errors and variance components are those of the rank asked for, which carry the uncertainty of
+a product at the scale of its prior, as a variance component estimated at zero does. Only the
+report changes: the empty columns leave \code{fit$U}, \code{fit$V} and their standard errors
+(with no column left, \code{fit$UVPM} too), \code{fit$R} counts the columns kept,
+\code{fit$eb$retirement} records them with the reason \code{"no product"}, and the warning of
+class \code{"lame_als_retirement"} says so. A column of a two-mode fit that carries no product
+for 20 accepted variational iterations is held at zero with its scale fixed, so that its rank
+settles.
+
+A fit that keeps fewer multiplicative dimensions than were requested (\code{fit$R} below
+\code{fit$R_requested}) says so with a warning of class \code{"lame_als_retirement"}, which
+\code{print()} and \code{summary()} repeat: how many dimensions were requested and kept, and why. For a
+binary fit it adds that a multiplicative structure too weak for the fast route to resolve may
+remain, which the standard errors do not account for, and that \code{method = "mcmc"} resolves
+weaker structure: on binary panels of 50 actors and 4 periods the fast route kept a product of
+the strength of the package's example data in none of 30 panels, and both dimensions of one of
+twice that strength or more in 89 of 90 (the other kept one). Normal and count fits keep weak
+products.
 
 \strong{Predictions.} The response of a normal fit is its linear predictor plus
 Gaussian noise, so \code{fitted()} and \code{predict()} return the posterior mean of the
@@ -1025,10 +1143,9 @@ to 0.975 of the networks and the intercept in 0.940 to 0.975. The independent-ce
 (\code{dcor = FALSE}) has no dyadic correlation; the pair model (\strong{Dyadic
 correlation}) is the default for a directed network.
 
-Rank and ordinal families
-(\code{"ordinal"}, \code{"cbin"},
-\code{"frn"}) are not supported by ALS and raise an informative error; use
-\code{\link{ame}} or \code{\link{lame}} for those likelihoods.
+The \code{"ordinal"} family is not supported by ALS and raises an
+informative error; use \code{\link{ame}} or \code{\link{lame}} for that
+likelihood.
 
 \strong{Row/column (node) covariates.} A node covariate broadcasts to a
 per-actor constant, which is collinear with the additive sender/receiver
@@ -1089,9 +1206,10 @@ estimator resolves it only through its priors.
 \code{R > 0} the objective is non-convex; use \code{multistart} to guard
 against local optima.
 
-A completely separating unpenalized linear predictor has no finite estimate;
-the IRLS route refuses it with class \code{lame_als_separation}. Use
-\code{ame()} or \code{lame()} with proper priors for such data.
+A binary network whose observed cells are all ties or all non-ties has no finite
+intercept, which is unpenalized, and is refused (class \code{lame_als_separation}); use
+\code{ame()} or \code{lame()} with proper priors for such data. Covariates that separate
+the ties from the non-ties are held finite by the coefficient prior, and the fit warns.
 
 \strong{Uncertainty.} Every fit reports Laplace standard errors for every coefficient
 (\code{vcov()}, \code{confint()}, \code{fit$eb$se}), and standard errors for the
@@ -1113,8 +1231,7 @@ dispatcher covers several dynamic workflows, but posterior-specific features
 still require the MCMC estimator:
 \itemize{
 \item \strong{Families.} ALS supports \code{normal}, \code{binary}, and
-\code{poisson}. For \code{ordinal}, \code{cbin},
-and \code{frn}, fall back to \code{\link{ame}} /
+\code{poisson}. For \code{ordinal}, fall back to \code{\link{ame}} /
 \code{\link{lame}}.
 \item \strong{Dynamic effects.} \code{\link{lame_als}} itself fits a
 static model pooled across time slices. The top-level dispatcher
@@ -1135,7 +1252,7 @@ data do not determine withholds it (\code{fit$eb$product_withheld}; see \strong{
 normal fit} in \code{\link{ame_als}}). Changing actor
 composition requires row and column names on every slice so actors can
 be aligned; the fit treats an absent actor-period as a free AR state.
-Rank/censored dynamic families remain on the MCMC path. Static
+Dynamic ordinal fits remain on the MCMC path. Static
 \code{ame_als()} / \code{lame_als()} fits still use a
 single latent rank \code{R}; the dynamic bipartite ALS dispatcher
 honours separate \code{R_row} and \code{R_col} values.
@@ -1143,12 +1260,15 @@ honours separate \code{R_row} and \code{R_col} values.
 \code{lame(..., method = "als")} read one entry of \code{prior},
 \code{s20}, the scale of the prior of the noise variance of a normal or
 Poisson fit, and the dynamic empirical-Bayes fits read the hyperprior
-entries of \code{\link{lame}} in their EM. Every other entry of the
-samplers' \code{prior} list and \code{g = ...} are MCMC-only; the
-dispatcher \code{ame(..., method = "als")} warns and ignores \code{prior}
-and \code{g} (pass \code{prior = list(s20 = )} to \code{ame_als()}). The
+entries of \code{\link{lame}} in their EM. Any other entry of the
+samplers' \code{prior} list is an error of class \code{"lame_prior_unused"},
+on these routes and through \code{ame(..., method = "als")}, which passes
+\code{prior} on; \code{g = ...} is MCMC-only, and that dispatcher warns
+that it ignores it. The
 empirical-Bayes fits apply the default additive-effect prior of
 \code{\link{ame}} / \code{\link{lame}} with its covariance estimated.
+The coefficients of a binary or count fit carry the Zellner prior of the samplers (unit information on the centred design, the intercept flat), so the fast fit and \code{ame()} / \code{lame()} at their default prior apply the same coefficient prior; a normal fit has none, since its likelihood bounds every coefficient of a full-rank design.
+A combination of coefficients is separated when the observed cells that bound the likelihood along it (ties whose predictor it lowers, non-ties whose predictor it raises; positive counts whose predictor it moves, zero counts whose predictor it raises) number fewer than one: there are none, so the likelihood has no finite maximum along it (one such cell gives it one). The check reads the data alone, not the prior or the fitted values: the fit warns (class \code{"lame_als_separation"}), names the covariates, and records it in \code{fit$eb$coef_separation}; its value and standard error come from the prior.
 \item \strong{Posterior quantities.} No \code{$BETA} / \code{$VC} posterior
 draws on the point fit. Use \code{bootstrap = N} for a sampling
 distribution analogue; the draws are bootstrap, not Bayesian.

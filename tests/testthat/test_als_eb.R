@@ -57,10 +57,10 @@ test_that("a binary irls fit is empirical Bayes by default", {
 	expect_identical(
 		names(fit$eb),
 		c(
-			"sab", "Sab0", "eta0", "gamma", "sab_change",
+			"sab", "Sab0", "eta0", "coef_prior", "gamma", "sab_change",
 			"sig2_u", "sig2_v", "mu_int", "a_raw", "b_raw",
 			"log_marginal", "vcov", "vcov_cond", "se",
-			"se_method", "vcov_error", "vcov_singular", "estimator", "population", "variational", "laplace", "pair",
+			"se_method", "vcov_error", "vcov_singular", "estimator", "coef_separation", "population", "variational", "laplace", "pair",
 			"vc_information", "df_effective", "df_linear"
 		)
 	)
@@ -132,6 +132,8 @@ test_that("an actor without a tie has a finite effect", {
 
 test_that("the covariance of a variational fit is the inverse penalised information at its expected weights", {
 	d = eb_panel(n = 8, seed = 7)
+	# the information part alone: the uncertainty of the variance components is left out
+	withr::local_options(lame.eb_scale_uncertainty = FALSE)
 	fit = eb_fit(d, link = "logit")
 	n = d$n
 	y = d$Y[[1]]; x = d$X[[1]][, , 1]
@@ -147,6 +149,8 @@ test_that("the covariance of a variational fit is the inverse penalised informat
 	ia = 2 + seq_len(n); ib = 2 + n + seq_len(n)
 	pen[ia, ia] = P[1, 1] * diag(n); pen[ib, ib] = P[2, 2] * diag(n)
 	pen[ia, ib] = P[1, 2] * diag(n); pen[ib, ia] = P[2, 1] * diag(n)
+	# the coefficient prior of a binary fit (the sampler's Zellner prior on the slope, unit information)
+	pen[1:2, 1:2] = fit$eb$coef_prior$th
 	w = fit$obs_weights[, , 1][cells]
 	V = solve(crossprod(Z, w * Z) + pen)[1:2, 1:2]
 	expect_equal(unname(vcov(fit)), unname(V), tolerance = 1e-8)
@@ -298,8 +302,8 @@ test_that("the conditional trace of the factor rows is the trace of the diagonal
 		d = eb_panel(n = 10, seed = 72, mu = -0.6, R = 2, sym = sym, sd_uv = 0.8)
 		# the fit's state: the variational means (a weak product is withheld from the report)
 		fit = lame:::.ae_product_restore(eb_fit(d, R = 2, symmetric = sym))
-		lp = lame:::.ae_eb_laplace_state(fit, inverse = FALSE)
-		Hf = lp$jp$Hf; lay = lp$jp$lay; wsum = lp$jp$wsum
+		lp = lame:::.ae_eb_laplace_state(fit)
+		Hf = lame:::.ae_jb_dense(lp$jp$sys); lay = lp$jp$lay; wsum = lp$jp$wsum
 		rows = function(i, side) vapply(1:2, function(r) if (side == "u") lay$iu(r)[i] else lay$iv(r)[i], 0L)
 		if (sym) {
 			fm = sweep(fit$U, 2, sqrt(abs(fit$L)), "*")
@@ -342,7 +346,7 @@ test_that("the predictive variance is the variance of the predictor under the jo
 	fit = eb_fit(d)
 	pr = lame:::.ae_eb_predictive(fit)
 	lp = lame:::.ae_eb_laplace_state(fit)
-	S = lp$jp$S; ctx = lp$jp$ctx; lay = lp$jp$lay
+	S = lame:::.ae_ji_full(lp$jp$S); ctx = lp$jp$ctx; lay = lp$jp$lay
 	x = d$X[[1]][, , 1]
 	for (cell in list(c(2, 5), c(7, 3), c(11, 1))) {
 		i = cell[1]; j = cell[2]
@@ -387,10 +391,11 @@ test_that("the displacement of the integrated parameters is the gradient of half
 		obj
 	}
 	half_ld = function(obj) {
-		lp = lame:::.ae_eb_laplace_state(obj, inverse = FALSE)
+		lp = lame:::.ae_eb_laplace_state(obj)
 		ctx = lp$jp$ctx
-		iz = setdiff(seq_len(nrow(lp$jp$Hf)), c(ctx$i_th, ctx$i_g))
-		sum(log(diag(chol(lp$jp$Hf[iz, iz, drop = FALSE]))))
+		Hf = lame:::.ae_jb_dense(lp$jp$sys)
+		iz = setdiff(seq_len(nrow(Hf)), c(ctx$i_th, ctx$i_g))
+		sum(log(diag(chol(Hf[iz, iz, drop = FALSE]))))
 	}
 	# the identity is one of the fitted state: the directed product of this ten-actor panel is below the withholding threshold
 	# under the data-scaled factor prior (R/uv_prior.R), so it is read without the rule
@@ -404,10 +409,10 @@ test_that("the displacement of the integrated parameters is the gradient of half
 		expect_true(!sym || abs(fit$L[1]) > 0.5)
 		lp = lame:::.ae_eb_laplace_state(fit)
 		jp = lp$jp; ctx = jp$ctx; lay = jp$lay
-		iz = setdiff(seq_len(nrow(jp$Hf)), c(ctx$i_th, ctx$i_g))
-		posz = integer(nrow(jp$Hf)); posz[iz] = seq_along(iz)
-		Sz = solve(jp$Hf[iz, iz])
-		q = lame:::.ae_eb_logdet_grad(lp, lame:::.ae_eb_slots(lp), Sz, posz)
+		Hf = lame:::.ae_jb_dense(jp$sys)
+		iz = setdiff(seq_len(nrow(Hf)), c(ctx$i_th, ctx$i_g))
+		Sz = lame:::.ae_ji_dense(solve(Hf[iz, iz]), iz, nrow(Hf))
+		q = lame:::.ae_eb_logdet_grad(lp, lame:::.ae_eb_slots(lp), Sz)
 		Lr = if (sym) abs(fit$L[1]) else 1
 		sg = if (sym && fit$L[1] < 0) -1 else 1
 		Fm = if (sym) fit$U[, 1] * sqrt(Lr) else NULL
@@ -441,7 +446,7 @@ test_that("the displacement of the integrated parameters is the gradient of half
 			for (i in c(2, 5)) {
 				fd = (half_ld(bump(fit, what, i, eps)) - half_ld(bump(fit, what, i, -eps))) / (2 * eps)
 				expect_equal(
-					unname(q[posz[pos_of(what, i)]]),
+					unname(q[pos_of(what, i)]),
 					fd,
 					tolerance = 1e-5,
 					info = paste(if (sym) "symmetric" else "directed", what, i)
@@ -629,16 +634,18 @@ test_that("sparse panels with a latent factor reach the full certificate", {
 		dimnames(y) = list(nm, nm)
 		list(Y = y, X = array(x, c(n, n, 1), dimnames = list(nm, nm, "x_dyad")))
 	}
+	# the last entry of a case is the rank the fit keeps: below what the fast route keeps a product
+	# on, the factor column is retired with a warning
 	for (case in list(
-		c(30, -1, 7003058),
-		c(50, -2.2, 7019029),
-		c(50, -2.2, 7019044),
-		c(50, -2.2, 7019062),
-		c(50, -2.2, 7019064)
+		c(30, -1, 7003058, 0),
+		c(50, -2.2, 7019029, 1),
+		c(50, -2.2, 7019044, 0),
+		c(50, -2.2, 7019062, 0),
+		c(50, -2.2, 7019064, 0)
 	)) {
 		d = sim(case[1], case[2], case[3])
 		# the sparse panels give the fast route's density warning
-		fit = suppressWarnings(
+		fit_case = function() suppressWarnings(
 			suppressMessages(ame_als(
 				d$Y,
 				Xdyad = d$X,
@@ -648,6 +655,15 @@ test_that("sparse panels with a latent factor reach the full certificate", {
 			)),
 			classes = "lame_fast_binary_density"
 		)
+		if (case[4] == 0) {
+			expect_warning(
+				{
+					fit = fit_case()
+				},
+				class = "lame_als_retirement"
+			)
+		} else fit = fit_case()
+		expect_equal(fit$R, case[4])
 		expect_true(fit$converged)
 		expect_identical(fit$irls_diagnostics$termination, "converged")
 		expect_lte(fit$irls_diagnostics$max_score, fit$irls_diagnostics$threshold)
@@ -683,8 +699,14 @@ test_that("a dynamic empirical-Bayes fit is refit from its own seed without iter
 	expect_equal(unname(coef(g)), unname(coef(fit)))
 })
 
-test_that("a directed binary fit gives the effect covariance one actor of prior weight; small and undirected fits keep the sampler's", {
-	expect_equal(eb_fit(eb_panel(n = 30, seed = 21))$eb$eta0, 1)
-	expect_gt(eb_fit(eb_panel(n = 8, seed = 7))$eb$eta0, 1)
+test_that("a directed binary fit's effect-covariance prior weight follows the network's size; undirected fits keep the sampler's", {
+	# networks of up to a few dozen actors keep about the sampler's weight, the main information
+	# on the covariance there; the weight falls smoothly towards one actor as the network grows
+	for (d in list(eb_panel(n = 30, seed = 21), eb_panel(n = 8, seed = 7))) {
+		hp = lame:::.ae_eb_hyperprior(simplify2array(d$Y), FALSE)
+		expect_equal(eb_fit(d)$eb$eta0, lame:::.ae_eb_prior_weight(hp$eta0, d$n / 2))
+		expect_gt(eb_fit(d)$eb$eta0, 0.9 * hp$eta0)
+	}
+	expect_lt(lame:::.ae_eb_prior_weight(60, 170 / 2), 0.1 * 60)
 	expect_gt(eb_fit(eb_panel(n = 30, seed = 21, sym = TRUE), symmetric = TRUE)$eb$eta0, 1)
 })

@@ -18,35 +18,72 @@
 # sds of the paths (q x Tt), of their presence-weighted time averages and of the
 # levels of the q active effects, each centred over the actors of its margin as
 # reported (within each period for the paths); `wts` holds the averaging weights
-# (q x Tt) and `marg` the margin of each effect
+# (q x Tt) and `marg` the margin of each effect. a selected inverse: the marginal
+# variances of the paths come from the posterior recursion, and the centring and the
+# averaging need the posterior covariance times one right-hand side per actor (its
+# averaging weights over the periods) and one per margin and period (the margin's
+# indicator), q + G Tt columns where every centred functional would take q (Tt + 2)
 .lde_effect_sd <- function(ctx, fac, wts, marg) {
 	q <- ctx$q; Tt <- ctx$Tt
 	qs <- nrow(fac$Si[[1L]]); nz <- nrow(fac$Szi)
 	post <- .lde_posterior(fac, cond = FALSE)
-	# centring contrasts within each margin
-	Cm <- diag(q)
-	for (g in unique(marg)) {
-		k <- which(marg == g)
-		Cm[k, k] <- Cm[k, k] - 1 / length(k)
-	}
-	# one column per path state (q x Tt), time average (q) and level (q)
-	nf <- q * Tt + 2L * q
+	iq <- seq_len(q)
+	groups <- unique(marg)
+	ng <- length(groups)
+	gi <- lapply(groups, function(g) which(marg == g))
+	gn <- vapply(gi, length, 1L)
+	# column of margin k and period s
+	gcol <- function(k, s) q + (k - 1L) * Tt + s
+	nf <- q + ng * Tt
 	RS <- lapply(seq_len(Tt), function(t) {
 		m <- matrix(0, qs, nf)
-		m[seq_len(q), (t - 1L) * q + seq_len(q)] <- Cm
-		m[seq_len(q), q * Tt + seq_len(q)] <- t(t(Cm) * wts[, t])
+		m[cbind(iq, iq)] <- wts[, t]
+		for (k in seq_len(ng)) m[gi[[k]], gcol(k, t)] <- 1
 		m
 	})
-	RZ <- matrix(0, nz, nf)
-	RZ[seq_len(q), q * Tt + q + seq_len(q)] <- Cm
-	w <- .lde_solve_mat(fac, RS, RZ)
-	v <- colSums(RZ * w$z)
-	for (t in seq_len(Tt)) v <- v + colSums(RS[[t]] * w$s[[t]])
-	v <- sqrt(pmax(v, 0))
+	w <- .lde_solve_mat(fac, RS, matrix(0, nz, nf))
+	# S[[k]][i, t, s]: covariance of the path of effect i at period t with the sum of margin k at period s
+	S <- lapply(seq_len(ng), function(k) {
+		a <- array(0, c(q, Tt, Tt))
+		for (t in seq_len(Tt)) a[, t, ] <- w$s[[t]][iq, gcol(k, seq_len(Tt)), drop = FALSE]
+		a
+	})
+	# M[[k]][t, s]: covariance of the sums of margin k at periods t and s
+	M <- lapply(seq_len(ng), function(k) {
+		vapply(seq_len(Tt), function(s) vapply(seq_len(Tt), function(t) sum(S[[k]][gi[[k]], t, s]), 0), numeric(Tt))
+	})
+	path <- matrix(0, q, Tt)
+	bar <- numeric(q)
+	for (k in seq_len(ng)) {
+		ik <- gi[[k]]; n <- gn[k]
+		# an effect centred over a margin of its own is zero
+		if (n == 1L) next
+		# within each period: var(x_it) - 2 cov(x_it, m_t) + var(m_t), m_t the margin's mean
+		own <- vapply(seq_len(Tt), function(t) S[[k]][ik, t, t], numeric(length(ik)))
+		own <- matrix(own, length(ik), Tt)
+		path[ik, ] <- post$var_s[ik, , drop = FALSE] - 2 * own / n + rep(diag(M[[k]]), each = length(ik)) / n^2
+		# time average sum_t w_it (x_it - m_t)
+		W <- wts[ik, , drop = FALSE]
+		A <- numeric(length(ik))
+		for (t in seq_len(Tt)) A <- A + W[, t] * w$s[[t]][cbind(ik, ik)]
+		B <- numeric(length(ik))
+		for (t in seq_len(Tt)) B <- B + W[, t] * rowSums(W * matrix(S[[k]][ik, t, ], length(ik), Tt))
+		C <- rowSums((W %*% M[[k]]) * W)
+		bar[ik] <- A - 2 * B / n + C / n^2
+	}
+	# levels: the border's marginal covariance, centred within each margin
+	Sl <- fac$Szi[iq, iq, drop = FALSE]
+	level <- numeric(q)
+	for (k in seq_len(ng)) {
+		ik <- gi[[k]]; n <- gn[k]
+		if (n == 1L) next
+		Sk <- Sl[ik, ik, drop = FALSE]
+		level[ik] <- diag(Sk) - 2 * rowSums(Sk) / n + sum(Sk) / n^2
+	}
 	list(
-		path = matrix(v[seq_len(q * Tt)], q, Tt),
-		bar = v[q * Tt + seq_len(q)],
-		level = v[q * Tt + q + seq_len(q)],
+		path = sqrt(pmax(path, 0)),
+		bar = sqrt(pmax(bar, 0)),
+		level = sqrt(pmax(level, 0)),
 		post = post
 	)
 }
@@ -76,7 +113,7 @@
 # under the joint covariance, w_k = B_k' + g for the intercept and B_k' otherwise, and
 # pred = w' S w, a quadratic form that cannot be negative
 .lde_fold_var <- function(ctx, jt) {
-	R <- ctx$R; na <- ctx$na
+	na <- ctx$na
 	g <- if (ctx$sym) {
 		rep(2 * ctx$sgn * colMeans(jt$U) / na, each = na)
 	} else {
@@ -156,6 +193,15 @@
 	sqrt(.lde_cell_var(jt$U, jt$V, Suu, Svv, Suv))
 }
 
+# weights of the sender and receiver sides of a static factor block in the metric of the gauge projection: a
+# two-mode normal fit under the cavity rule holds the receiver factor at unit scale (.lde_fac_prior_init()),
+# so the sender side carries the unit of the response and is measured in units of its sd (ctx$ysd), and the
+# position sds are unit free (as .ae_eb_gauge_weights() for the static route); one for every other fit
+.lde_gauge_weights <- function(ctx) {
+	if (!isTRUE(ctx$nrm) || !identical(ctx$kind, "bipartite") || ctx$R < 1L || !identical(ctx$fscale, "cavity")) return(c(1, 1))
+	c(1 / max(ctx$ysd, .Machine$double.eps), 1)
+}
+
 # sds of the reported static positions from the joint Laplace factorisation of
 # .lde_fac_joint(), formed as the static route forms them (.ae_eb_report_se()): directed
 # and bipartite rows with the directions that leave the product unchanged projected out
@@ -179,8 +225,17 @@
 		Sig <- array(Sig, c(R, R, na))
 		return(list(U = es$U, L = es$L, L_Sig = Sig, prior_u = sqrt(rep_len(prior$tau, R))))
 	}
-	gd <- .ae_eb_gauge_dirs(jt$U, jt$V, rep(1, R), FALSE)
-	Sc <- .ae_eb_factor_cov(Sf, gd, c(rep(na, R), rep(nb, R)), centre = FALSE)
+	# the gauge is projected out in the metric of .lde_gauge_weights(): a two-mode normal fit measures the
+	# sender side, which carries the unit of the response, in units of the response's sd
+	w <- .lde_gauge_weights(ctx)
+	if (all(w == 1)) {
+		gd <- .ae_eb_gauge_dirs(jt$U, jt$V, rep(1, R), FALSE)
+		Sc <- .ae_eb_factor_cov(Sf, gd, c(rep(na, R), rep(nb, R)), centre = FALSE)
+	} else {
+		dw <- c(rep(w[1L], R * na), rep(w[2L], R * nb))
+		gd <- .ae_eb_gauge_dirs(w[1L] * jt$U, w[2L] * jt$V, rep(1, R), FALSE)
+		Sc <- .ae_eb_factor_cov(outer(dw, dw) * Sf, gd, c(rep(na, R), rep(nb, R)), centre = FALSE) / outer(dw, dw)
+	}
 	rp <- .lde_fac_report(ctx, st$pos)
 	Qr <- rp$rotation
 	turn <- function(C) sqrt(pmax(diag(crossprod(Qr, C %*% Qr)), 0))
@@ -215,7 +270,7 @@
 	# in the reported gauge (the rotation is orthogonal, so the gauge projection commutes with it)
 	if (!is.null(S_v) && !is.null(S_v$Sig) && !is.null(S_v$Om)) {
 		turn_cov <- function(A) array(vapply(seq_len(dim(A)[3L]), function(i) crossprod(Qr, matrix(A[, , i], R, R) %*% Qr), matrix(0, R, R)), c(R, R, dim(A)[3L]))
-		vw <- tryCatch(.ae_eb_weak_row_var(S_v$U %*% Qr, S_v[["V"]] %*% Qr, turn_cov(S_v$Sig), turn_cov(S_v$Om), W_v, centre = FALSE), error = function(e) NULL)
+		vw <- tryCatch(.ae_eb_weak_row_var(S_v$U %*% Qr, S_v[["V"]] %*% Qr, turn_cov(S_v$Sig), turn_cov(S_v$Om), W_v, centre = FALSE, w = w), error = function(e) NULL)
 		if (length(vw) == (na + nb) * R && all(is.finite(vw))) {
 			rv$U_sd <- matrix(sqrt(pmax(vw[seq_len(na * R)], 0)), na, R)
 			rv$V_sd <- matrix(sqrt(pmax(vw[na * R + seq_len(nb * R)], 0)), nb, R)
@@ -240,8 +295,9 @@
 
 # a weak static product: the position sds of a directed or bipartite fit are at least the
 # variational row sds, the rule of the static route (.ae_eb_widen_weak_positions()), read
-# against the signal statistic the fit reports (.lde_withhold_product())
-.lde_widen_weak_positions <- function(out) {
+# against the signal statistic the fit reports (.lde_withhold_product()); `w` the weights of the sides in the
+# metric of the gauge (.lde_gauge_weights())
+.lde_widen_weak_positions <- function(out, w = c(1, 1)) {
 	vs <- out$eb$position_sd_variational
 	if (is.null(vs) || is.null(out$U_sd)) return(out)
 	# an undirected one: eigenvalue sign and eigenvector direction not determined, as in the static
@@ -250,7 +306,7 @@
 		margin <- if (identical(out$family, "normal")) 1 else .lde_glm_sign_margin
 		return(.ae_eb_weak_symmetric(out, out$eb$information, vs$L_Sig, centred = FALSE, L_extra = .lde_eigen_scale_var(out), margin = margin, cells = FALSE))
 	}
-	.ae_eb_widen_weak_positions(out, out$eb$information, vs$U, vs$V, align = TRUE)
+	.ae_eb_widen_weak_positions(out, out$eb$information, vs$U, vs$V, align = TRUE, w = w)
 }
 
 # variance of the row means u_it' vbar_t (and column means ubar_t' v_jt) of the moving
@@ -404,7 +460,7 @@
 # values of the additive and position laws are biased at a few periods (intervals around them
 # covered 0.48 to 0.79 of simulated panels) and a block persistence stays near its prior; the
 # intervals of sigma_beta covered 0.96
-.lde_hyper_se <- function(ctx, st, post, fit) {
+.lde_hyper_se <- function(ctx, st, post) {
 	out <- numeric(0)
 	hyp <- st$hyp
 	lay <- ctx$beta
@@ -509,8 +565,8 @@
 
 # attach the standard errors to the fitted object; a failure leaves the fit as it
 # is and notes what is missing
-.lde_attach_se <- function(out, ctx, st, ev, fit, prep, fac_joint = NULL) {
-	res <- tryCatch(.lde_report_se(out, ctx, st, ev, fit, prep, fac_joint), error = function(e) e)
+.lde_attach_se <- function(out, ctx, st, ev, prep, fac_joint = NULL) {
+	res <- tryCatch(.lde_report_se(out, ctx, st, ev, prep, fac_joint), error = function(e) e)
 	if (inherits(res, "error")) {
 		.ae_note_failure("dynamic_se", "the standard errors of the effects, variance components and product", res)
 		return(out)
@@ -533,7 +589,7 @@
 	out
 }
 
-.lde_report_se <- function(out, ctx, st, ev, fit, prep, fac_joint) {
+.lde_report_se <- function(out, ctx, st, ev, prep, fac_joint) {
 	nr <- prep$nr; nc <- prep$nc; Tt <- prep$Tt
 	na <- ctx$na; nb <- ctx$nb; q <- ctx$q
 	fac <- if (!is.null(fac_joint)) fac_joint$fac else ev$fac
@@ -587,7 +643,7 @@
 	if (!is.null(pr_sd) && is.finite(pr_sd)) vc_se[["rho"]] <- pr_sd
 	if (isTRUE(ctx$nrm) || isTRUE(ctx$pln)) vc_se[["ve"]] <- sqrt(.lde_ve_vc(ctx, st, ev))
 	res$vc_se <- vc_se
-	res$hyper_se <- .lde_hyper_se(ctx, st, es$post, fit)
+	res$hyper_se <- .lde_hyper_se(ctx, st, es$post)
 	# the latent product
 	if (ctx$R > 0L && identical(ctx$fmode, "fac") && !is.null(fac_joint)) {
 		sdc <- .lde_product_sd_fac(ctx, fac_joint)
@@ -705,7 +761,6 @@
 .lde_ve_rate_own <- function(ctx, st, ev, sens) {
 	ve <- st$hyp$ve
 	if (is.null(sens) || !isTRUE(ctx$pln)) return(NA_real_)
-	q <- ctx$q
 	sd_st <- list(x = do.call(cbind, sens$s), theta = sens$z, O = NULL)
 	d_eta <- .lde_eta(ctx, sd_st)
 	vcell <- if (!is.null(ev$lap$vcell)) ev$lap$vcell else array(0, dim(ctx$obs))

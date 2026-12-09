@@ -1,7 +1,7 @@
 Package: lame
 Title: Longitudinal Additive and Multiplicative Effects Models for
         Networks
-Version: 1.4.2
+Version: 1.4.3
 Authors@R: c(
     person("Cassy", "Dorff", role = "aut"),
     person("Shahryar", "Minhas", , "minhassh@msu.edu", role = c("aut", "cre")),
@@ -20,17 +20,17 @@ Encoding: UTF-8
 LazyData: true
 Config/roxygen2/version: 8.0.0
 LinkingTo: Rcpp, RcppArmadillo
-Imports: Rcpp, pbivnorm, ggplot2, ggrepel, ggforce, gridExtra, coda,
-        patchwork, cli, MASS, Matrix, abind, netify (>= 1.5.3),
-        graphics, grDevices, parallel, stats, utils
+Imports: Rcpp, ggplot2, ggrepel, ggforce, gridExtra, coda, patchwork,
+        cli, MASS, Matrix, abind, netify (>= 1.5.3), graphics,
+        grDevices, parallel, stats, utils
 Suggests: knitr, rmarkdown, testthat (>= 3.1.7), withr, igraph,
-        network, posterior, loo, digest, tibble, broom, generics, pROC,
-        precrec, statmod, dplyr, modelsummary, callr, amen
+        network, posterior, loo, digest, tibble, generics, pROC,
+        precrec, modelsummary, callr, amen, pbivnorm
 VignetteBuilder: knitr
 Config/testthat/edition: 3
 SystemRequirements: C++17
 RoxygenNote: 7.3.3
 NeedsCompilation: yes
-Packaged: 2026-11-17 13:31:16 UTC; s7m
+Packaged: 2026-12-09 15:04:33 UTC; s7m
 Repository: CRAN
-Date/Publication: 2026-11-17 18:40:02 UTC
+Date/Publication: 2026-12-09 18:20:02 UTC

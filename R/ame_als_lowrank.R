@@ -11,6 +11,28 @@
 	sum(C[obs_dyad] * (Rbar[obs_dyad] - O[obs_dyad])^2)
 }
 
+# the R eigenpairs of a symmetric matrix largest in absolute value, in the order of
+# eigen() sorted by absolute value, each vector with its largest entry positive: block iteration
+# from the columns of `start`, else both ends of the tridiagonal form, else the full
+# decomposition. `basis` is the next call's start, and FALSE where the block iteration did not
+# settle the last call of the same sweeps
+.ae_sym_lead <- function(A, R, start = NULL) {
+	if (!isFALSE(start)) {
+		out <- ae_sym_block_cpp(A, R, start)
+		if (!is.null(out)) return(out)
+	}
+	out <- ae_sym_lead_cpp(A, R)
+	if (is.null(out)) {
+		eg <- eigen(A, symmetric = TRUE)
+		idx <- order(abs(eg$values), decreasing = TRUE)[seq_len(R)]
+		out <- list(values = eg$values[idx], vectors = eg$vectors[, idx, drop = FALSE])
+	}
+	for (k in seq_len(ncol(out$vectors))) {
+		if (out$vectors[which.max(abs(out$vectors[, k])), k] < 0) out$vectors[, k] <- -out$vectors[, k]
+	}
+	out
+}
+
 # weighted majorize-minimize update. a cell's step is its weight over the
 # largest weight, floored at `cfloor`: binary and count weights are at most one,
 # while a normal cell weighs 1 / ve, so the normal fit passes cfloor = 0 and the
@@ -29,17 +51,17 @@
 	cmax <- max(C); if (cmax < cfloor) cmax <- cfloor
 	cmax <- max(cmax, .Machine$double.xmin)
 	w_obs <- C[obs_dyad] / cmax
-	U <- V <- L <- NULL
+	U <- V <- L <- block <- NULL
 	for (mm in seq_len(maxit)) {
 		A <- Omat
 		A[obs_dyad] <- Omat[obs_dyad] +
 			w_obs * (Rbar[obs_dyad] - Omat[obs_dyad])
 		if (symmetric) {
 			A <- (A + t(A)) / 2
-			eg <- eigen(A, symmetric = TRUE)
-			idx <- order(abs(eg$values), decreasing = TRUE)[seq_len(R)]
-			U <- eg$vectors[, idx, drop = FALSE]
-			L <- eg$values[idx]
+			eg <- .ae_sym_lead(A, R, block)
+			block <- if (is.null(eg$basis)) FALSE else eg$basis
+			U <- eg$vectors
+			L <- eg$values
 			V <- U
 			Omat_new <- U %*% (L * t(U))
 		} else {
@@ -81,7 +103,6 @@
 	Rbar,
 	C,
 	obs_dyad,
-	R,
 	U_init,
 	V_init,
 	maxit = 25L,
@@ -141,7 +162,7 @@
 	}
 	# zero factors are a fixed point of ALS, so seed it with one MM step
 	seed <- .ae_lowrank_mm(Omat, Rbar, C, obs_dyad, R, symmetric, maxit = 1L, rel = rel)
-	als <- .ae_lowrank_als(Rbar, C, obs_dyad, R, seed$U, seed[["V"]], rel = rel)
+	als <- .ae_lowrank_als(Rbar, C, obs_dyad, seed$U, seed[["V"]], rel = rel)
 	if (method == "als") return(als)
 	# hybrid: also run the full MM and keep the lower objective
 	mm <- .ae_lowrank_mm(Omat, Rbar, C, obs_dyad, R, symmetric, rel = rel)
@@ -158,12 +179,15 @@
 #   sig2_r = (suv0 + sum_i u_ir^2 + sum_i Var(u_ir | data)) / (nr + kappa0);
 # updating it after every shrink collapses to Suv -> 0 when suv0 is small.
 # suv0 is the per-coordinate IW prior scale (1 on the probit scale, the
-# moment-scaled vscale of prior$Suv0 for poisson)
+# moment-scaled vscale of prior$Suv0 for poisson). with `fixed_receiver` (two-mode
+# fits, the prior of the variational stage) the receiver scale stays at 1, only
+# sig2_u takes the update, and the factors are not balanced: the fixed scale
+# fixes their gauge, and the sender factors carry the whole unit of the
+# product, `unit` (suv0 is then in its square)
 .ae_lowrank_em_als <- function(
 	Rbar,
 	C,
 	obs_dyad,
-	R,
 	U,
 	V,
 	sig2_u,
@@ -172,7 +196,9 @@
 	kappa0,
 	maxit = 15L,
 	tol = 1e-6,
-	off = which(!obs_dyad)
+	off = which(!obs_dyad),
+	fixed_receiver = FALSE,
+	unit = 1
 ) {
 	# cells off the observed set carry no weight, so zero their target and weight
 	Rb0 <- Rbar; C0 <- C
@@ -192,9 +218,11 @@
 		suv0,
 		kappa0,
 		maxit,
-		tol
+		tol,
+		fixed_receiver,
+		unit
 	)
-	balanced_done <- isTRUE(out$balanced)
+	balanced_done <- isTRUE(out$balanced) || fixed_receiver
 	out$balanced <- NULL
 	if (balanced_done) return(out)
 	variance_order <- order(sqrt(out$sig2_u * out$sig2_v), decreasing = TRUE)
@@ -266,7 +294,7 @@
 #   sig2 = (suv0 + ||F||^2 + tr) / (nr R + kappa0),
 # where F = U |L|^{1/2} and `tr` comes from .ae_sym_trace at `sig2_in`; this
 # keeps L = 0 from being absorbing and is used by the empirical-Bayes fit
-# (ame_als_eb.R)
+# (ame_als_eb.R). `start` holds the caller's factors, the start of the eigen-solves
 .ae_lowrank_em_mm <- function(
 	Omat,
 	Rbar,
@@ -279,29 +307,27 @@
 	cold_start = TRUE,
 	second_moment = FALSE,
 	sig2_in = NULL,
-	cfloor = 1
+	cfloor = 1,
+	start = NULL
 ) {
 	nr <- nrow(Rbar)
 	cmax <- max(C); if (cmax < cfloor) cmax <- cfloor
 	cmax <- max(cmax, .Machine$double.xmin)
 	w_obs <- C[obs_dyad] / cmax
+	cells <- which(obs_dyad)
 
 	# E-step: sig2 from the incoming factors before shrinking; the incoming Omat
 	# carries the previous BCD iteration's shrunk estimate, and a cold start uses
 	# the unpenalized surrogate's spectrum
 	if (isTRUE(cold_start) && max(abs(Omat)) < 1e-10) {
-		A0 <- Omat
-		A0[obs_dyad] <- Omat[obs_dyad] +
-			w_obs * (Rbar[obs_dyad] - Omat[obs_dyad])
-		A0 <- (A0 + t(A0)) / 2
-		eg0 <- eigen(A0, symmetric = TRUE)
+		eg0 <- .ae_sym_lead(ae_mm_target_cpp(Omat, Rbar, w_obs, cells), R, start)
 	} else {
-		eg0 <- eigen((Omat + t(Omat)) / 2, symmetric = TRUE)
+		eg0 <- .ae_sym_lead((Omat + t(Omat)) / 2, R, start)
 	}
-	idx0 <- order(abs(eg0$values), decreasing = TRUE)[seq_len(R)]
-	lref <- eg0$values[idx0]
+	block <- if (is.null(eg0$basis)) eg0$vectors else eg0$basis
+	lref <- eg0$values
 	if (second_moment) {
-		fref <- sweep(eg0$vectors[, idx0, drop = FALSE], 2L, sqrt(abs(lref)), "*")
+		fref <- sweep(eg0$vectors, 2L, sqrt(abs(lref)), "*")
 		tr_cond <- .ae_sym_trace(fref, C, if (is.null(sig2_in)) suv0 else sig2_in)
 		sig2 <- (suv0 + sum(abs(lref)) + tr_cond) / (nr * R + kappa0)
 	} else {
@@ -312,19 +338,19 @@
 	# M-step: soft-thresholded MM sweeps at the fixed sig2
 	U <- L <- NULL
 	for (mm in seq_len(maxit)) {
-		A <- Omat
-		A[obs_dyad] <- Omat[obs_dyad] +
-			w_obs * (Rbar[obs_dyad] - Omat[obs_dyad])
-		A <- (A + t(A)) / 2
-		eg <- eigen(A, symmetric = TRUE)
-		idx <- order(abs(eg$values), decreasing = TRUE)[seq_len(R)]
-		lraw <- eg$values[idx]
+		eg <- .ae_sym_lead(ae_mm_target_cpp(Omat, Rbar, w_obs, cells), R, block)
+		block <- if (is.null(eg$basis)) FALSE else eg$basis
+		lraw <- eg$values
 		lsh <- sign(lraw) * pmax(abs(lraw) - lam / cmax, 0)
-		U <- eg$vectors[, idx, drop = FALSE]
+		U <- eg$vectors
 		L <- lsh
-		Omat_new <- U %*% (lsh * t(U))
-		delta <- max(abs(Omat_new - Omat))
-		Omat <- Omat_new
+		pr <- ae_mm_product_cpp(U, lsh, Omat, .ae_threads())
+		if (is.null(pr)) {
+			Omat_new <- U %*% (lsh * t(U))
+			pr <- list(product = Omat_new, delta = max(abs(Omat_new - Omat)))
+		}
+		delta <- pr$delta
+		Omat <- pr$product
 		if (delta < 1e-8) break
 	}
 	list(
@@ -340,7 +366,8 @@
 # dispatch the penalized multiplicative-block update (IRLS families):
 # directed / bipartite fits use the ridged ALS solver seeded by one
 # unpenalized MM step, symmetric fits the soft-thresholded MM; the incoming
-# sig2 only seeds the ALS ridge on the cold-start sweep
+# sig2 only seeds the ALS ridge on the cold-start sweep. a bipartite fit
+# (`fixed_receiver`) holds the receiver scale at 1, as the variational stage does
 .ae_lowrank_update_pen <- function(
 	Omat,
 	Rbar,
@@ -356,7 +383,9 @@
 	kappa0,
 	off = which(!obs_dyad),
 	second_moment = FALSE,
-	cfloor = 1
+	cfloor = 1,
+	fixed_receiver = FALSE,
+	unit = 1
 ) {
 	if (symmetric) {
 		return(.ae_lowrank_em_mm(
@@ -370,28 +399,36 @@
 			cold_start = is.null(sig2_u),
 			second_moment = second_moment,
 			sig2_in = if (is.null(sig2_u)) NULL else sig2_u[1L],
-			cfloor = cfloor
+			cfloor = cfloor,
+			start = U
 		))
 	}
 	if (is.null(U) || is.null(V)) {
 		seed <- .ae_lowrank_mm(Omat, Rbar, C, obs_dyad, R, FALSE, maxit = 1L, cfloor = cfloor)
 		U <- seed$U; V <- seed[["V"]]
+		# the seed splits the product's unit between the factors; the sender takes it all
+		if (fixed_receiver) { U <- U * sqrt(unit); V <- V / sqrt(unit) }
 	}
 	nr <- nrow(Rbar); nc <- ncol(Rbar)
 	if (is.null(sig2_u)) sig2_u <- (suv0 + colSums(U^2)) / (nr + kappa0)
-	if (is.null(sig2_v)) sig2_v <- (suv0 + colSums(V^2)) / (nc + kappa0)
+	if (fixed_receiver) {
+		sig2_v <- rep(1, R)
+	} else if (is.null(sig2_v)) {
+		sig2_v <- (suv0 + colSums(V^2)) / (nc + kappa0)
+	}
 	.ae_lowrank_em_als(
 		Rbar,
 		C,
 		obs_dyad,
-		R,
 		U,
 		V,
 		sig2_u,
 		sig2_v,
 		suv0,
 		kappa0,
-		off = off
+		off = off,
+		fixed_receiver = fixed_receiver,
+		unit = unit
 	)
 }
 

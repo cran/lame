@@ -260,9 +260,9 @@ test_that("the sums of the pair engine and the signed weighted sums equal their 
 	h0 = lame:::.ae_eb_hprime(eta, "probit", t0)
 	h1 = ae_probit_hprime_r(eta, t0$ld, t0$lp1, t0$lp0)
 	expect_equal(h0, h1, tolerance = 1e-12)
-	# the log bivariate cdf of the correlation estimate is that of the sampler's function
+	# the log bivariate cdf of the correlation estimate is that of its reference
 	a = rnorm(500, 0, 1.5); b = rnorm(500, 0, 1.5); r = runif(500, -0.95, 0.95)
-	expect_equal(lame:::.ae_bvn_log(a, b, r), lame:::.lame_binary_dynamic_bvn_log(a, b, r), tolerance = 1e-12)
+	expect_equal(lame:::.ae_bvn_log(a, b, r), .ae_bvn_log_r(a, b, r), tolerance = 1e-12)
 	# the data sums of the bcd do not depend on the number of threads
 	W = array(runif(n * n * Tt), c(n, n, Tt)); W[sample(length(W), 60)] = 0
 	Z = array(rnorm(n * n * Tt), c(n, n, Tt))
@@ -324,10 +324,9 @@ test_that("the effect step forms the inverse of the information and of its actor
 		sab = matrix(c(.9, -.3, -.3, .6), 2)
 		Lam = lame:::.ae_eb_precision(sab, ab)
 		# the penalty added by index is the penalty added as a matrix
-		Lbare = Lam; attr(Lbare, "ae_prior") = NULL
-		H = lame:::.ae_eb_penalise(ctx, Lam)
-		expect_identical(H, lame:::.ae_eb_penalise(ctx, Lbare))
+		H = lame:::.ae_eb_dense_H(ctx, Lam)
 		s = ctx$i_s
+		expect_identical(H[s, s], lame:::.ae_eb_dense_H(ctx)[s, s] + .ae_prec_dense(Lam))
 		inv = lame:::.ae_eb_inverse_pair(H, s)
 		expect_equal(inv$S, lame:::.ae_eb_inverse(H), tolerance = 1e-10)
 		expect_equal(inv$Sc, lame:::.ae_eb_inverse(H[s, s]), tolerance = 1e-10)

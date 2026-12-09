@@ -26,13 +26,19 @@
 #'       \item{vb}{Variance of additive receiver/column effects}
 #'       \item{rho}{Dyadic correlation (reciprocity)}
 #'       \item{ve}{Residual variance}
-#'     }}
+#'     }
+#'     The print leaves out a row the model does not have: \code{ve} of a
+#'     binary or ordinal model (fixed at 1), \code{rho} of a fit with
+#'     \code{dcor = FALSE}, \code{cab} and \code{rho} of a bipartite model.}
 #'   \item{Rhat, Threshold and ESS}{A fit of two or more chains adds the
 #'     columns \code{Rhat}, \code{Threshold} and \code{ESS} to both tables, as
 #'     \code{\link{summary.ame}} does: the split rank-normalised R-hat and the
 #'     threshold the between-chain gate held the quantity to (from
 #'     \code{fit$rhat}; a coefficient monitored per period shows the period with
-#'     the largest R-hat), and the effective sample size of the pooled draws.
+#'     the largest R-hat), and the effective sample size of the pooled draws, the
+#'     total over all chains (the fewest over the periods for a coefficient
+#'     monitored per period; \code{fit$rhat$ess} counts effective draws per split
+#'     chain instead).
 #'     The print adds the gate's verdict: agreement on every monitored quantity,
 #'     or the quantities on which the chains disagree or hold too few effective
 #'     draws to be compared.}
@@ -71,7 +77,10 @@
 #' \code{prior$rho_uv_sd}, or of \code{prior$rho_ab_mean} and
 #' \code{prior$rho_ab_sd}, truncated to the support of the sampler,
 #' \eqn{|\rho| < 0.99}, and for \code{rho_uv} folded onto \eqn{|\rho|}, the gauge of
-#' its stored draws; see \code{prior_summary()}) and returns the ratio in
+#' its stored draws, or truncated to \eqn{0 \le \rho < 0.99} when the positions
+#' (\code{rho_uv}) or the effects (\code{rho_ab}) move over a gap of
+#' \code{time_index} that is not an integer; see
+#' \code{prior_summary()}) and returns the ratio in
 #' \code{persistence_prior_check}. A ratio near one says that the posterior is
 #' as wide as the prior, so the data add little to that persistence. When the
 #' ratio is above 0.6 the printed summary states it, for example
@@ -85,7 +94,8 @@
 #' @return A list of class "summary.lame" containing:
 #'   \item{call}{The original function call}
 #'   \item{beta}{Matrix of regression coefficient estimates and statistics;
-#'     \code{z_value} and \code{p_value} are \code{NA} for a coefficient path}
+#'     \code{z_value} and \code{p_value} are \code{NA} for a coefficient path, which
+#'     the print shows apart from the other coefficients, without them}
 #'   \item{beta_path}{for a fit with coefficient paths, a named logical vector
 #'     marking them (\code{NULL} otherwise)}
 #'   \item{beta_dynamic_per_t, beta_dynamic_per_t_sd, beta_dynamic_per_t_lower,
@@ -104,13 +114,9 @@
 #'   \item{ab_data_reason}{the same reason read off the data alone: it differs
 #'     from \code{ab_var_unidentified_reason} when the effects prior was
 #'     supplied, in which case the rows are reported under that prior}
-#'   \item{ab_coef_reason}{\code{"sparse"}, \code{"saturated"} or
-#'     \code{"cap_shrunk"} when the
-#'     intercept and row-covariate coefficients are \code{NA} (an event rate
-#'     below 0.6, or 1.6 with a multiplicative term; a one-period cbin or frn
-#'     design whose rows are at the cap; a cbin or frn design of two periods or
-#'     more with a cap share of 0.5 or more and a posterior-mean \code{va} from
-#'     0.5 to 1.5), \code{NA} otherwise}
+#'   \item{ab_coef_reason}{\code{"sparse"} when the
+#'     intercept is \code{NA} (an event rate
+#'     below 0.6, or 1.6 with a multiplicative term), \code{NA} otherwise}
 #'   \item{prior_supplied}{\code{TRUE} when the fit's \code{prior} carried
 #'     \code{Sab0}, \code{eta0} or \code{etaab}; the print method then names
 #'     the prior the variances are reported under}
@@ -118,8 +124,6 @@
 #'     on families without an event rate), the rate the sparse-panel rules read}
 #'   \item{events_per_actor}{events per actor over the panel (\code{NULL} on
 #'     families without an event rate and on fits saved before it was recorded)}
-#'   \item{odmax_saturated_share}{share of observed rows at their nomination
-#'     cap, which sets the sampler's prior pooling and the one-period intercept rule (\code{NULL} off cbin / frn)}
 #'   \item{persistence_prior_check}{for dynamic fits, a data frame with one row
 #'     per reported persistence (\code{rho_uv}, \code{rho_ab}): the posterior
 #'     standard deviation \code{post_sd}, the standard deviation of the
@@ -226,8 +230,7 @@ summary.lame <- function(object, ...) {
 	# R-hat, threshold and ESS of a multi-chain fit
 	beta_table <- .lame_summary_chain_cols(beta_table, fit)
 
-	# a saturated nomination cap leaves row levels unfixed: withhold the
-	# intercept and row-covariate coefficients (draws stay in fit$BETA)
+	# a sparse panel leaves the intercept unfixed: withhold it (draws stay in fit$BETA)
 	coef_hide <- .lame_ab_coef_hidden_rows(
 		.lame_ab_coef_reason(fit),
 		rownames(beta_table)
@@ -268,14 +271,15 @@ summary.lame <- function(object, ...) {
 		ab_prior_text = if (ab_prior_supplied) .lame_ab_prior_text(fit) else NULL,
 		events_per_actor_period = fit$events_per_actor_period,
 		events_per_actor = fit$events_per_actor,
-		odmax_saturated_share = fit$odmax_saturated_share,
 		ab_coef_reason = .lame_ab_coef_reason(fit),
 		R = fit$R,
-		cells_hidden = fit$cells_hidden,
+		latent_strength = .lame_dim_strength(fit),
+		rank_text = .lame_rank_text(fit),
 		n.periods = n_periods,
 		symmetric = isTRUE(fit$symmetric),
 		mode = fit$mode %||% "unipartite",
 		family = fit$family,
+		dcor = fit$dcor,
 		dynamic_uv = isTRUE(fit$dynamic_uv),
 		dynamic_ab = isTRUE(fit$dynamic_ab),
 		dynamic_beta = isTRUE(fit$dynamic_beta),
@@ -358,7 +362,7 @@ summary.lame <- function(object, ...) {
 		dynamic_uv_kind = fit$dynamic_uv_kind,
 		refusal_share = fit$refusal_share,
 		bound_line = .lame_bound_share_line(fit),
-		fallback_line = .lame_fallback_share_line(fit)
+		unsettled_line = .lame_chain_unsettled_line(fit$auto_extend)
 	)
 
 	class(sum_obj) <- "summary.lame"
@@ -410,8 +414,8 @@ summary.lame <- function(object, ...) {
 	sqrt(max(e_x2 - e_abs^2, 0))
 }
 
-# posterior against prior sd of the persistences rho_uv and rho_ab, the prior
-# truncated to |rho| < 0.99 (and folded to |rho| for rho_uv); weak means a ratio above 0.6
+# posterior against prior sd of rho_uv and rho_ab under their truncated prior (folded for rho_uv,
+# [0, 0.99) over a fractional gap); weak means a ratio above 0.6
 .lame_persistence_prior_check <- function(fit) {
 	# exact lookup, since $prior would partial-match prior_supplied
 	prior <- fit[["prior", exact = TRUE]]
@@ -430,13 +434,21 @@ summary.lame <- function(object, ...) {
 			sd = prior$rho_ab_sd
 		)
 	)
+	# positions moving over a fractional gap: rho_uv has the support [0, 0.99), no mirror
+	ti <- fit$time_index
+	frac_gap <- length(ti) >= 2L && any(abs(diff(as.numeric(ti)) - round(diff(as.numeric(ti)))) > 1e-10)
+	uv_pos_only <- frac_gap && isTRUE(fit$dynamic_uv)
+	# effects that move per unit of time_index over a fractional gap: rho_ab has the support [0, 0.99)
+	ab_pos_only <- frac_gap && isTRUE(fit$dynamic_ab)
 	rows <- lapply(names(spec), function(nm) {
 		x <- spec[[nm]]
 		if (!x$on || !is.numeric(x$draws) || length(x$draws) < 2L ||
 				length(x$mean) != 1L || length(x$sd) != 1L ||
 				!is.finite(x$mean) || !is.finite(x$sd) || x$sd <= 0) return(NULL)
 		post_sd <- stats::sd(x$draws, na.rm = TRUE)
-		prior_sd <- if (identical(nm, "rho_uv")) .lame_folded_truncnorm_sd(x$mean, x$sd, -0.99, 0.99) else
+		prior_sd <- if (identical(nm, "rho_uv") && uv_pos_only) .lame_truncnorm_sd(x$mean, x$sd, 0, 0.99) else
+			if (identical(nm, "rho_uv")) .lame_folded_truncnorm_sd(x$mean, x$sd, -0.99, 0.99) else
+			if (ab_pos_only) .lame_truncnorm_sd(x$mean, x$sd, 0, 0.99) else
 			.lame_truncnorm_sd(x$mean, x$sd, -0.99, 0.99)
 		# a chain that never moved has no posterior sd to compare
 		if (!is.finite(post_sd) || post_sd <= 0 || !is.finite(prior_sd) || prior_sd <= 0)
@@ -502,8 +514,9 @@ print.summary.lame <- function(x, digits = 3, ...) {
 			model_info <- c(model_info, "*" = "Mode: {.field {x$mode}}")
 		}
 		cli::cli_bullets(model_info)
+		.lame_print_latent_lines(x)
 		if (!is.null(x$bound_line)) cli::cli_alert_info("{x$bound_line}", wrap = TRUE)
-		if (!is.null(x$fallback_line)) cli::cli_alert_info("{x$fallback_line}", wrap = TRUE)
+		if (!is.null(x$unsettled_line)) cli::cli_alert_warning("{x$unsettled_line}", wrap = TRUE)
 		if (isTRUE(x$dynamic_uv)) {
 			uv_parts <- c(
 				if (!is.null(x$dynamic_uv_kind)) paste0("kind = ", x$dynamic_uv_kind),
@@ -582,29 +595,33 @@ print.summary.lame <- function(x, digits = 3, ...) {
 			)
 		}
 
-		cli::cli_h3("Regression coefficients")
-		coef_table <- x$beta
-		coef_table <- round(coef_table, digits)
-		stars <- symnum(
-			x$beta[, "p_value"],
-			corr = FALSE,
-			na = FALSE,
-			cutpoints = c(0, 0.001, 0.01, 0.05, 0.1, 1),
-			symbols = c("***", "**", "*", ".", " ")
-		)
-		coef_table <- cbind(coef_table, " " = stars)
-		cli::cli_verbatim(utils::capture.output(print(coef_table, quote = FALSE, right = TRUE)))
-		cli::cli_verbatim(
-			"---",
-			"Signif. codes: 0 '***' 0.001 '**' 0.01 '*' 0.05 '.' 0.1 ' ' 1"
-		)
-		cli::cli_bullets(c(
-			"i" = "Stars are a visual hint from the posterior mean / SD only; for inference use the credible intervals."
-		))
 		path_nms <- names(x$beta_path)[x$beta_path %in% TRUE]
-		if (length(path_nms)) {
+		coef_table <- x$beta[!rownames(x$beta) %in% path_nms, , drop = FALSE]
+		cli::cli_h3("Regression coefficients")
+		if (nrow(coef_table) > 0L) {
+			stars <- symnum(
+				coef_table[, "p_value"],
+				corr = FALSE,
+				na = FALSE,
+				cutpoints = c(0, 0.001, 0.01, 0.05, 0.1, 1),
+				symbols = c("***", "**", "*", ".", " ")
+			)
+			coef_table <- cbind(round(coef_table, digits), " " = stars)
+			cli::cli_verbatim(utils::capture.output(print(coef_table, quote = FALSE, right = TRUE)))
+			cli::cli_verbatim(
+				"---",
+				"Signif. codes: 0 '***' 0.001 '**' 0.01 '*' 0.05 '.' 0.1 ' ' 1"
+			)
 			cli::cli_bullets(c(
-				"i" = "{.field {path_nms}} {?is a coefficient path/are coefficient paths}: the row gives the mean level over the periods and its interval, with no z or p-value. The periods are below."
+				"i" = "Stars are a visual hint from the posterior mean / SD only; for inference use the credible intervals."
+			))
+		} else if (!length(path_nms)) cli::cli_bullets(c(" " = .lame_no_coef_text))
+		if (length(path_nms)) {
+			if (nrow(coef_table) > 0L) cli::cli_h3("Coefficient paths")
+			path_tab <- x$beta[path_nms, setdiff(colnames(x$beta), c("z_value", "p_value")), drop = FALSE]
+			cli::cli_verbatim(utils::capture.output(print(round(path_tab, digits))))
+			cli::cli_bullets(c(
+				"i" = "{.field {path_nms}} {?is a coefficient path/are coefficient paths}: the row gives the mean level over the periods and its interval; R-hat is the largest and ESS the smallest over the periods. The periods are below."
 			))
 		}
 
@@ -643,23 +660,14 @@ print.summary.lame <- function(x, digits = 3, ...) {
 		}
 
 		cli::cli_h3("Variance components")
-		var_table <- round(x$variance, digits)
+		vc_print <- .lame_vc_print(x)
+		var_table <- round(vc_print$table, digits)
 		cli::cli_verbatim(utils::capture.output(print(var_table, quote = FALSE, right = TRUE)))
-
-		if (isTRUE(x$symmetric)) {
-			cli::cli_bullets(c(" " = "va = nodal variance, ve = residual variance"))
-		} else {
-			cli::cli_bullets(c(
-				" " = "va = sender variance, cab = sender-receiver covariance, vb = receiver variance, rho = dyadic correlation, ve = residual variance"
-			))
-		}
+		cli::cli_bullets(c(" " = vc_print$legend))
 		if (isTRUE(x$dynamic_ab)) {
 			cli::cli_bullets(c(
 				" " = "Under {.code dynamic_ab}, va and vb are the variances of the actor levels; rho_ab and sigma_ab describe the per-period deviations around them."
 			))
-		}
-		if (!is.null(x$mode) && x$mode == "bipartite") {
-			cli::cli_bullets(c("i" = "Bipartite model: rho and cab are fixed to 0."))
 		}
 		# why va, vb and cab are withheld, or the prior they are reported under
 		for (st_ in .lame_ab_statements(x)) cli::cli_alert_info("{st_}", wrap = TRUE)

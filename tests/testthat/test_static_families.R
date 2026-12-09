@@ -538,12 +538,6 @@ test_that("symmetric poisson fits use the pair sampler and recover the coefficie
 	Y[lower.tri(Y)] = t(Y)[lower.tri(Y)]
 	diag(Y) = NA
 	dimnames(Y) = list(nm, nm)
-	# the pair kernel keeps the latent array symmetric and moves it
-	Z0 = matrix(0, n, n)
-	Z1 = rZ_pois_sym_fc(Z0, 0.3 + 0.6 * ifelse(is.na(Xt), 0, Xt), 0.3, Y)
-	expect_equal(Z1, t(Z1))
-	expect_true(all(is.finite(Z1)))
-	expect_gt(mean(Z1[upper.tri(Z1)] != 0), 0.2)
 	fit = suppressWarnings(ame(
 		Y,
 		array(Xt, c(n, n, 1), dimnames = list(nm, nm, "x1")),
@@ -649,46 +643,3 @@ test_that("lame() and ame() place the same ordinal effects prior and agree on va
 	expect_lt(abs(mean(fit_l$VC[, "vb"]) - mean(fit_a$VC[, "vb"])), 0.15)
 })
 
-# rank (cbin / frn) families
-
-test_that("ame() cbin and frn fits run with missing cells", {
-	set.seed(6886)
-	n = 22
-	nm = sprintf("a%02d", seq_len(n))
-	a = rnorm(n, 0, 0.5)
-	b = rnorm(n, 0, 0.5)
-	Z = 0.2 + outer(a, b, "+") + matrix(rnorm(n * n), n, n)
-	for (fam in c("cbin", "frn")) {
-		Y = matrix(0, n, n)
-		for (i in seq_len(n)) {
-			zi = Z[i, ]
-			zi[i] = -Inf
-			top = order(zi, decreasing = TRUE)[1:4]
-			top = top[zi[top] > 0]
-			if (fam == "cbin") Y[i, top] = 1 else Y[i, top] = rank(zi[top])
-		}
-		diag(Y) = NA
-		k = which(!is.na(Y))
-		Y[sample(k, round(0.2 * length(k)))] = NA
-		dimnames(Y) = list(nm, nm)
-		# the joint effect-variance step must stay positive definite with missing cells
-		fit = suppressWarnings(suppressMessages(ame(
-			Y,
-			family = fam,
-			R = 0,
-			odmax = 4,
-			nscan = 200,
-			burn = 50,
-			odens = 5,
-			verbose = FALSE,
-			plot = FALSE,
-			gof = FALSE
-		)))
-		expect_s3_class(fit, "ame")
-		expect_true(all(is.finite(fit$BETA)))
-		expect_true(all(is.finite(fit$VC[, c("va", "vb")])))
-		# the stored Y is the user's Y
-		o = !is.na(Y)
-		expect_equal(fit$Y[o], Y[o])
-	}
-})

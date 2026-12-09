@@ -148,7 +148,7 @@ pair_state = function(n = 9, Tt = 3, seed = 9) {
 		node_time_policy = "quiet",
 		symmetric = FALSE
 	)
-	ctx = lame:::.lde_context(prep, FALSE, "probit", coef_prior = "flat", centre = FALSE, dcor = TRUE)
+	ctx = lame:::.lde_context(prep, FALSE, "probit", coef_prior = "flat", dcor = TRUE)
 	st = lame:::.lde_init(ctx)
 	set.seed(100 + seed)
 	st$x[] = rnorm(length(st$x), 0, 0.3)
@@ -221,8 +221,7 @@ test_that("the laplace correction is the derivative of the laplace-marginal obje
 			prep,
 			mode == "symmetric",
 			"logit",
-			coef_prior = "flat",
-			centre = FALSE
+			coef_prior = "flat"
 		)
 		hyp = list(sab = diag(c(0.5, 0.5)), s2 = 0.2, rho = 0.6)
 		st0 = lame:::.lde_init(ctx)
@@ -234,7 +233,8 @@ test_that("the laplace correction is the derivative of the laplace-marginal obje
 				eta = lame:::.lde_eta(ctx, st)
 				wk = lame:::.lde_work(ctx$y, eta, ctx$link)
 				sysm = lame:::.lde_system(ctx, st, wk)
-				facx = lame:::.lde_factor(sysm$Ax, sysm$bx, sysm$Cx, sysm$Hzx, ctx$q, ctx$q)
+				# the additive system with the paths and levels only: the path-level coupling is diagonal
+				facx = lame:::.lde_factor(sysm$A, sysm$b, lapply(sysm$cdiag, function(d) diag(d, length(d))), sysm$Hzz[sysm$iq, sysm$iq], ctx$q, ctx$q)
 				rs = lapply(seq_len(ctx$Tt), function(t) {
 					xi = matrix(ctx$Xc[[t]] %*% theta, ctx$na, ctx$nb)
 					lame:::.lde_stack_sums(wk$w[, , t] * (wk$z[, , t] - xi), ctx)
@@ -252,7 +252,7 @@ test_that("the laplace correction is the derivative of the laplace-marginal obje
 			eta = lame:::.lde_eta(ctx, st)
 			wk = lame:::.lde_work(ctx$y, eta, ctx$link)
 			sysm = lame:::.lde_system(ctx, st, wk)
-			facx = lame:::.lde_factor(sysm$Ax, sysm$bx, sysm$Cx, sysm$Hzx, ctx$q, ctx$q)
+			facx = lame:::.lde_factor(sysm$A, sysm$b, lapply(sysm$cdiag, function(d) diag(d, length(d))), sysm$Hzz[sysm$iq, sysm$iq], ctx$q, ctx$q)
 			dd = st$x - st$lev
 			Qd = lame:::.lde_q_times(t(dd), hyp$rho)
 			pen = sum(t(Qd) * dd) / hyp$s2 + sum(st$lev * (sysm$Lam %*% st$lev))
@@ -263,9 +263,9 @@ test_that("the laplace correction is the derivative of the laplace-marginal obje
 		eta = lame:::.lde_eta(ctx, st)
 		wk = lame:::.lde_work(ctx$y, eta, ctx$link)
 		sysm = lame:::.lde_system(ctx, st, wk)
-		facx = lame:::.lde_factor(sysm$Ax, sysm$bx, sysm$Cx, sysm$Hzx, ctx$q, ctx$q)
+		facx = lame:::.lde_factor(sysm$A, sysm$b, lapply(sysm$cdiag, function(d) diag(d, length(d))), sysm$Hzz[sysm$iq, sysm$iq], ctx$q, ctx$q)
 		post = lame:::.lde_posterior(facx, cond = TRUE)
-		lap = lame:::.lde_laplace(ctx, facx, post$cond, wk, st)
+		lap = lame:::.lde_laplace(ctx, facx, post$cond, wk)
 		score = numeric(ctx$pall)
 		for (t in seq_len(ctx$Tt)) {
 			score = score + ctx$nu * as.vector(crossprod(ctx$Xc[[t]], as.vector(wk$score[, , t])))
@@ -300,9 +300,11 @@ test_that("a dynamic binary ALS fit is an empirical-Bayes fit by default", {
 	expect_true(fit$converged)
 	expect_true(all(is.finite(fit$a_dynamic)))
 	expect_true(all(is.finite(fit$eb$se)))
-	expect_gt(fit$rho_ab, -1)
-	expect_lt(fit$rho_ab, 1)
-	expect_gt(fit$sigma_ab, 0)
+	sm = fit$eb$ab_dynamics
+	expect_gt(sm$persistence, -1)
+	expect_lt(sm$persistence, 1)
+	expect_gt(sm$innovation_sd, 0)
+	expect_false(any(c("rho_ab", "sigma_ab") %in% c(names(fit), names(fit$eb))))
 	expect_true(all(eigen(fit$eb$sab, only.values = TRUE)$values > 0))
 	expect_equal(unname(fit$VC["va"]), fit$eb$sab[1, 1])
 	expect_equal(dim(fit$a_dynamic), c(14L, 4L))
@@ -314,8 +316,17 @@ test_that("a dynamic binary ALS fit is an empirical-Bayes fit by default", {
 	out = capture.output(print(fit))
 	expect_true(any(grepl("empirical", out)))
 	out = capture.output(print(summary(fit)))
-	# the smoothing settings stay on the fit and are not printed
+	# values the data do not determine are not printed and the print says what they are; determined ones are printed as estimates
 	expect_false(any(grepl("rho_ab|sigma_ab", out)))
+	txt = gsub("\\s+", " ", paste(out, collapse = " "))
+	if (sm$estimated) {
+		expect_match(txt, "are estimates under the lame() hyperprior", fixed = TRUE)
+		expect_true(grepl(format(round(sm$persistence, 4)), txt, fixed = TRUE))
+	} else {
+		expect_false(any(grepl(format(signif(sm$persistence, 3)), out, fixed = TRUE)))
+		expect_match(txt, "The data carry too little signal to determine the persistence and innovation scale of the paths", fixed = TRUE)
+		expect_match(txt, "working values of the fast route's search under the lame() hyperprior were used; method = \"mcmc\" estimates them", fixed = TRUE)
+	}
 	# the penalised fit serves package code, as the sampler's warm start asks for it
 	fn = suppressWarnings(lame(
 		d$Y,
@@ -428,7 +439,7 @@ test_that("a disabled margin is a point mass at zero, as in the sampler", {
 	# every margin off: a probit regression with no path law to report
 	fn = eb_fit(d, rvar = FALSE, cvar = FALSE)
 	expect_true(fn$converged)
-	expect_null(fn$rho_ab)
+	expect_null(fn$eb$ab_dynamics)
 	expect_false(fn$dynamic_ab)
 	expect_true(all(is.finite(fn$eb$se)))
 })
@@ -583,9 +594,10 @@ test_that("dynamic_beta_pool shares the innovation scales across the blocks", {
 	expect_equal(f1p$coefficients, f1$coefficients)
 })
 
-test_that("an exhausted iteration budget is refused, with the unfinished state in the condition", {
+test_that("an exhausted iteration limit returns the last iterate with a warning that names the stage", {
 	d = eb_sim(n = 10, Tt = 3, seed = 6)
-	err = expect_error(
+	w = NULL
+	fit = withCallingHandlers(
 		lame(
 			d$Y,
 			Xdyad = d$X,
@@ -595,19 +607,15 @@ test_that("an exhausted iteration budget is refused, with the unfinished state i
 			als_max_iter = 2,
 			verbose = FALSE
 		),
-		class = "lame_als_convergence"
+		lame_als_unsettled = function(cnd) { w <<- cnd; invokeRestart("muffleWarning") }
 	)
-	# the message states the state at the stop
-	msg = gsub("\\s+", " ", conditionMessage(err))
-	expect_match(
-		msg,
-		"did not reach the empirical-Bayes convergence criterion: it stopped after 2 passes (iteration limit)",
-		fixed = TRUE
-	)
-	expect_match(msg, "largest scaled residual of the empirical-Bayes equations is")
-	expect_false(grepl("caution|read the", msg))
-	# the last iterate is a field of the condition
-	fit = err$fit
+	expect_s3_class(w, "warning")
+	# the message names the stage, the stop and the remedy
+	msg = gsub("\\s+", " ", conditionMessage(w))
+	expect_match(msg, "did not converge: its reweighting stage reached its iteration limit after 2 iterations", fixed = TRUE)
+	expect_match(msg, "A larger `als_max_iter` continues the fit", fixed = TRUE)
+	expect_identical(fit$eb$unsettled$termination, "iteration limit")
+	expect_identical(fit$eb$unsettled$passes, 2L)
 	expect_s3_class(fit, "lame_dynamic_als")
 	expect_false(fit$converged)
 	expect_false(fit$diagnostics$stationarity$pass)
@@ -1303,7 +1311,7 @@ test_that("the balance of the two sides keeps the product, minimises the kl dive
 		nu = cfg[1]; nv = cfg[2]; R = cfg[3]; Tt = cfg[4]
 		su = mkside(nu, R, Tt, 1.0); sv = mkside(nv, R, Tt, 0.3)
 		pos = list(qu = su$q, qv = sv$q)
-		g = lame:::.lde_pos_gauge(pos, hp, R, Tt)
+		g = lame:::.lde_pos_gauge(pos, hp, Tt)
 		# the product and its variance do not change
 		expect_equal(lame:::.lde_pos_product(g, Tt), lame:::.lde_pos_product(pos, Tt), tolerance = 1e-12)
 		expect_equal(lame:::.lde_pos_prodvar(g, R, Tt), lame:::.lde_pos_prodvar(pos, R, Tt), tolerance = 1e-12)
@@ -1324,7 +1332,7 @@ test_that("the balance of the two sides keeps the product, minimises the kl dive
 			expect_gt(dense_kl2(su, Bp %*% Bu) + dense_kl2(sv, t(solve(Bp)) %*% Bv), d1)
 		}
 		# idempotent
-		g2 = lame:::.lde_pos_gauge(g, hp, R, Tt)
+		g2 = lame:::.lde_pos_gauge(g, hp, Tt)
 		expect_equal(g2$qu$mean, g$qu$mean, tolerance = 1e-10)
 		expect_equal(g2$qv$sig, g$qv$sig, tolerance = 1e-10)
 	}
@@ -1617,8 +1625,8 @@ test_that("the student-t transition is fitted, reports its mixing weights and te
 		suppressMessages(do.call(lame, c(args, list(dynamic_uv_kind = "t", prior = list(t_nu = 1e6)))))
 	)
 	expect_equal(unname(fl$coefficients), unname(f1$coefficients), tolerance = 1e-5)
-	expect_equal(fl$eb$uv_scale, f1$eb$uv_scale, tolerance = 1e-4)
-	expect_equal(fl$rho_uv, f1$rho_uv, tolerance = 1e-4)
+	expect_equal(fl$eb$uv_dynamics$stationary_variance, f1$eb$uv_dynamics$stationary_variance, tolerance = 1e-4)
+	expect_equal(fl$eb$uv_dynamics$persistence, f1$eb$uv_dynamics$persistence, tolerance = 1e-4)
 	expect_equal(range(fl$lambda_u), c(1, 1), tolerance = 1e-4)
 	# a restart record of one kind does not seed the other
 	prep = lame:::.ae_prepare(d$Y, d$X, NULL, NULL, "unipartite", longitudinal = TRUE, node_time_policy = "quiet")
@@ -1673,7 +1681,7 @@ test_that("the balance of the two sides is the minimum of the kl divergence unde
 	}
 	su = mkside(7L, 1); sv = mkside(9L, 0.3)
 	pos = list(qu = su, qv = sv)
-	g = lame:::.lde_pos_gauge(pos, hp, R, Tt)
+	g = lame:::.lde_pos_gauge(pos, hp, Tt)
 	recover = function(q0, q1) {
 		n = dim(q0$mean)[1L]
 		X0 = matrix(aperm(q0$mean, c(1, 3, 2)), n * Tt, R); X1 = matrix(aperm(q1$mean, c(1, 3, 2)), n * Tt, R)
@@ -1768,12 +1776,16 @@ test_that("moving positions: a small directed panel is fitted by the default rou
 	expect_equal(fit$UVPM, fit$Oarr)
 	# the reported product is the product of the reported positions in every period
 	for (t in 1:4) expect_equal(fit$Oarr[, , t], tcrossprod(fit$U[, , t], fit$V[, , t]), ignore_attr = TRUE)
-	# the position hyperparameters and the scale search are reported
-	expect_true(is.finite(fit$rho_uv) && abs(fit$rho_uv) < 1)
-	expect_true(is.finite(fit$sigma_uv) && fit$sigma_uv > 0)
-	expect_identical(fit$eb$rho_uv, fit$rho_uv)
-	expect_true(fit$eb$uv_scale > 0.08 && fit$eb$uv_scale < 4)
-	expect_true(is.data.frame(fit$eb$uv_search) && nrow(fit$eb$uv_search) >= 4L)
+	# the working values of the position law and the scale search are kept under their own record, not as estimates
+	sm = fit$eb$uv_dynamics
+	expect_true(is.finite(sm$persistence) && abs(sm$persistence) < 1)
+	expect_true(is.finite(sm$innovation_sd) && sm$innovation_sd > 0)
+	expect_false(any(c("rho_uv", "sigma_uv") %in% c(names(fit), names(fit$eb))))
+	expect_identical(sm$role, lame:::.lde_dynamics_role(sm$estimated))
+	expect_true(is.logical(sm$estimated) && length(sm$estimated) == 1L)
+	expect_identical(sm$estimated, isTRUE(is.finite(sm$signal) && sm$signal >= sm$threshold))
+	expect_true(fit$eb$uv_dynamics$stationary_variance > 0.08 && fit$eb$uv_dynamics$stationary_variance < 4)
+	expect_true(is.data.frame(fit$eb$uv_dynamics$search) && nrow(fit$eb$uv_dynamics$search) >= 4L)
 	expect_true(all(is.finite(fit$eb$se)))
 	# the stationarity check covers the position step
 	expect_true("positions" %in% names(fit$diagnostics$stationarity$by_block))
@@ -1807,7 +1819,7 @@ test_that("verbose = TRUE reports the position scale search as it goes", {
 	expect_gte(sum(grepl("Position scale S", msgs, fixed = TRUE)), 6L)
 })
 
-test_that("a position scale at the edge of the searched range is refused, with the state in the condition", {
+test_that("a position scale at the upper edge of the searched range returns the edge fit with the warning of an unsettled fit", {
 	skip_on_cran()
 	d = eb_sim(n = 8, Tt = 3, seed = 6, mu = -0.8)
 	real = lame:::.lde_pos_profile
@@ -1816,7 +1828,8 @@ test_that("a position scale at the edge of the searched range is refused, with t
 		.lde_pos_profile = function(...) { pr = real(...); pr$at_edge = TRUE; pr$S = pr$range[2L]; pr },
 		.package = "lame"
 	)
-	err = expect_error(
+	w = NULL
+	fit = withCallingHandlers(
 		suppressMessages(lame(
 			d$Y,
 			Xdyad = d$X,
@@ -1827,18 +1840,21 @@ test_that("a position scale at the edge of the searched range is refused, with t
 			dynamic_uv = TRUE,
 			verbose = FALSE
 		)),
-		class = "lame_dynamic_uv_scale_edge"
+		lame_als_unsettled = function(cnd) { w <<- cnd; invokeRestart("muffleWarning") }
 	)
-	msg = gsub("\\s+", " ", conditionMessage(err))
-	expect_match(msg, "does not identify the stationary variance of the moving positions")
+	expect_s3_class(w, "warning")
+	msg = gsub("\\s+", " ", conditionMessage(w))
 	expect_match(msg, "keeps falling up to the largest scale searched")
-	expect_match(msg, "reproduce the panel exactly")
-	expect_false(grepl("with care", msg))
-	expect_s3_class(err$fit, "lame_dynamic_als")
-	expect_true(is.finite(err$fit$eb$uv_scale))
+	expect_match(msg, "the positions reproduce the panel")
+	expect_match(msg, "no finite optimum at this rank")
+	expect_s3_class(fit, "lame_dynamic_als")
+	expect_identical(fit$eb$unsettled$termination, "scale edge")
+	expect_true(is.numeric(fit$eb$unsettled$separated) && fit$eb$unsettled$separated >= 0)
+	expect_true(is.finite(fit$eb$uv_dynamics$stationary_variance))
+	expect_true(all(is.finite(coef(fit))))
 })
 
-test_that("a position scale at the lower edge is refused with its own statement", {
+test_that("a position scale at the lower edge retires the fit to the next rank down, as the static route retires a column", {
 	skip_on_cran()
 	d = eb_sim(n = 8, Tt = 3, seed = 6, mu = -0.8)
 	real = lame:::.lde_pos_profile
@@ -1846,8 +1862,9 @@ test_that("a position scale at the lower edge is refused with its own statement"
 		.lde_pos_profile = function(...) { pr = real(...); pr$at_edge = TRUE; pr$S = pr$range[1L]; pr },
 		.package = "lame"
 	)
-	err = expect_error(
-		suppressMessages(lame(
+	m = NULL
+	fit = withCallingHandlers(
+		lame(
 			d$Y,
 			Xdyad = d$X,
 			family = "binary",
@@ -1856,15 +1873,21 @@ test_that("a position scale at the lower edge is refused with its own statement"
 			dynamic_ab = TRUE,
 			dynamic_uv = TRUE,
 			verbose = FALSE
-		)),
-		class = "lame_dynamic_uv_scale_edge"
+		),
+		lame_als_retirement = function(cnd) { m <<- cnd; invokeRestart("muffleWarning") },
+		lame_fast_binary_density = function(cnd) invokeRestart("muffleWarning")
 	)
-	msg = gsub("\\s+", " ", conditionMessage(err))
-	expect_match(msg, "lowest at the smallest scale searched")
-	expect_match(msg, "no variation that the positions can resolve")
+	expect_s3_class(m, "warning")
+	expect_match(gsub("\\s+", " ", conditionMessage(m)), "Rank 1 was requested; the fit kept 0 multiplicative dimensions")
+	expect_s3_class(fit, "lame_dynamic_als")
+	expect_identical(as.integer(fit$R), 0L)
+	expect_identical(fit$R_requested, 1L)
+	expect_identical(fit$eb$retirement$steps[[1L]]$reason, "scale edge")
+	expect_null(fit$eb$unsettled)
+	expect_true(all(is.finite(coef(fit))))
 })
 
-test_that("a scale search that did not settle near its minimum is refused, with the state in the condition", {
+test_that("a scale search that did not settle near its minimum returns the polished fit with a warning", {
 	skip_on_cran()
 	d = eb_sim(n = 8, Tt = 3, seed = 6, mu = -0.8)
 	real = lame:::.lde_pos_profile
@@ -1874,7 +1897,8 @@ test_that("a scale search that did not settle near its minimum is refused, with 
 		)] = FALSE; pr },
 		.package = "lame"
 	)
-	err = expect_error(
+	w = NULL
+	fit = withCallingHandlers(
 		suppressMessages(lame(
 			d$Y,
 			Xdyad = d$X,
@@ -1885,13 +1909,13 @@ test_that("a scale search that did not settle near its minimum is refused, with 
 			dynamic_uv = TRUE,
 			verbose = FALSE
 		)),
-		class = "lame_dynamic_uv_scale_unsettled"
+		lame_als_unsettled = function(cnd) { w <<- cnd; invokeRestart("muffleWarning") }
 	)
-	# a failure of the iteration is also a convergence failure
-	expect_s3_class(err, "lame_als_convergence")
-	msg = gsub("\\s+", " ", conditionMessage(err))
-	expect_match(msg, "did not settle at 1 of the 5 position scales nearest the minimum of the search")
-	expect_s3_class(err$fit, "lame_dynamic_als")
+	expect_s3_class(w, "warning")
+	msg = gsub("\\s+", " ", conditionMessage(w))
+	expect_match(msg, "position-scale search did not settle at 1 of the 5 scales nearest its minimum")
+	expect_s3_class(fit, "lame_dynamic_als")
+	expect_identical(fit$eb$unsettled$termination, "scale search unsettled")
 })
 
 test_that("a restart record belongs to the problem it was made for", {
@@ -1937,16 +1961,10 @@ test_that("specifications the empirical-Bayes estimator cannot validate are refu
 	expect_error(
 		lame:::.lde_check_supported(
 			structure(list(bip = TRUE), class = "list"),
-			FALSE,
-			1L,
-			1L,
-			1L,
-			TRUE,
 			TRUE,
 			"t",
 			list(any = FALSE),
 			"ar1",
-			list(),
 			"probit"
 		),
 		class = "lame_dynamic_eb_unsupported"
@@ -2268,7 +2286,7 @@ test_that("the information of the pairs of cells carries the node covariates of 
 		node_time_policy = "quiet",
 		symmetric = FALSE
 	)
-	ctx = lame:::.lde_context(prep, FALSE, "probit", coef_prior = "flat", centre = FALSE, dcor = TRUE)
+	ctx = lame:::.lde_context(prep, FALSE, "probit", coef_prior = "flat", dcor = TRUE)
 	expect_gt(ctx$pall, 2L)
 	st = lame:::.lde_init(ctx)
 	set.seed(21)
@@ -2396,7 +2414,7 @@ test_that("the score of the correlation is the slope of the engine's profile obj
 	rho0 = fit$st$hyp$rho_d
 	ctxh = ctx
 	ctxh$rho_hold = TRUE
-	prior = function(r) -2 * lame:::.lame_rho_prior_log(r)
+	prior = function(r) -2 * lame:::.lame_rho_prior_log(r, lame:::.ae_rho_prior_power())
 	# the objective at the converged fit with the correlation held (the profile), without the prior of the correlation
 	at = function(r) {
 		st = fit$st
@@ -2435,7 +2453,7 @@ test_that("the cross information of the pairs enters the factor blocks as the ex
 		node_time_policy = "quiet",
 		symmetric = FALSE
 	)
-	ctx = lame:::.lde_context(prep, FALSE, "probit", R = 2L, coef_prior = "flat", centre = FALSE, dcor = TRUE)
+	ctx = lame:::.lde_context(prep, FALSE, "probit", R = 2L, coef_prior = "flat", dcor = TRUE)
 	na = ctx$na; R = ctx$R; q = ctx$q
 	W = matrix(runif(na * na, 0.1, 0.5), na, na); diag(W) = 0
 	Ct = matrix(runif(na * na, -0.1, 0.1), na, na); Ct = Ct + t(Ct); diag(Ct) = 0
@@ -2547,8 +2565,10 @@ test_that("the pair problem at a correlation held at zero is the independent-cel
 		f1 = lame:::.lde_fit(ctx1, max_iter = 300L, tol = 5e-5)
 		expect_true(f0$converged && f1$converged)
 		expect_equal(f1$iterations, f0$iterations)
-		expect_equal(f1$st$theta, f0$st$theta, tolerance = 1e-8)
-		expect_equal(f1$st$x, f0$st$x, tolerance = 1e-8)
+		# on the panel without events the fixed point is held by the coefficient prior (at the static binary weight,
+		# .ae_eb_coef_weight = 1) and the two cell codes reach it 1e-7 apart, within the fit's tolerance of 5e-5
+		expect_equal(f1$st$theta, f0$st$theta, tolerance = if (zero) 1e-6 else 1e-8)
+		expect_equal(f1$st$x, f0$st$x, tolerance = if (zero) 1e-6 else 1e-8)
 		expect_equal(f1$ev$objective, f0$ev$objective, tolerance = 1e-6)
 		expect_equal(f1$st$hyp$rho_d, 0)
 	}
@@ -2895,9 +2915,10 @@ test_that("the family of tables in the correlation: members are shared inside th
 	lame:::.lde_pair_reset()
 	expect_null(lame:::.lde_pair_env$fam)
 	expect_null(lame:::.lde_pair_env$hint)
-	# a grid that no table fits in memory is refused by name, before anything is allocated
+	# a grid that no table fits in memory signals diverged cell predictors, before anything is allocated; the
+	# reweighting loop ends there at its last accepted iterate (test_dynamic_als_budget.R)
 	big = list(N = 3000L, cc = 3, du = 0.0125, klo = -1500L, khi = 1499L)
-	expect_error(lame:::.lde_pair_family(big, 0.3, 15L, 1L, 2L), "too wide")
+	expect_error(lame:::.lde_pair_family(big, 0.3, 15L, 1L, 2L), "the cell predictors diverged", class = "lame_lde_diverged")
 })
 
 test_that("a fit with the family of tables is the fit with one exact table a correlation, leaves no cache, and is the same fit twice in a session", {
@@ -2910,7 +2931,7 @@ test_that("a fit with the family of tables is the fit with one exact table a cor
 	fe = withr::with_options(list(lame.pair_family = FALSE), eb_fit(d, R = 1, dynamic_uv = TRUE))
 	expect_lt(max(abs(f$coefficients - fe$coefficients)), 1e-6)
 	expect_lt(abs(f$VC["rho"] - fe$VC["rho"]), 1e-6)
-	expect_lt(abs(log(f$eb$uv_scale / fe$eb$uv_scale)), 1e-4)
+	expect_lt(abs(log(f$eb$uv_dynamics$stationary_variance / fe$eb$uv_dynamics$stationary_variance)), 1e-4)
 	f2 = eb_fit(d, R = 1, dynamic_uv = TRUE)
 	expect_identical(f2$coefficients, f$coefficients)
 	expect_identical(f2$iterations, f$iterations)
@@ -3056,13 +3077,13 @@ test_that("the profile of the pair likelihood by the quadratic search agrees wit
 	fg = withr::with_options(list(lame.dcor_golden_search = TRUE), eb_fit(d, R = 1, dynamic_uv = TRUE))
 	ff = withr::with_options(list(lame.dcor_full_search = TRUE), eb_fit(d, R = 1, dynamic_uv = TRUE))
 	for (f in list(fq, fg, ff)) expect_true(f$converged)
-	expect_lt(abs(log(fq$eb$uv_scale / ff$eb$uv_scale)), 0.03)
-	expect_lt(abs(log(fg$eb$uv_scale / ff$eb$uv_scale)), 0.03)
+	expect_lt(abs(log(fq$eb$uv_dynamics$stationary_variance / ff$eb$uv_dynamics$stationary_variance)), 0.03)
+	expect_lt(abs(log(fg$eb$uv_dynamics$stationary_variance / ff$eb$uv_dynamics$stationary_variance)), 0.03)
 	expect_lt(max(abs(fq$coefficients - ff$coefficients)), 5e-3)
 	expect_lt(abs(fq$VC["rho"] - ff$VC["rho"]), 5e-3)
 	# the search of the pair likelihood is the quadratic one: a handful of evaluations about the independent cells' scale
-	expect_lte(nrow(fq$eb$uv_search), 7L)
-	expect_gte(nrow(fq$eb$uv_search), 3L)
+	expect_lte(nrow(fq$eb$uv_dynamics$search), 7L)
+	expect_gte(nrow(fq$eb$uv_dynamics$search), 3L)
 	# a quadratic search that finds no vertex hands the panel to the search over [0.08, 4], before any polish is paid for: the same fit
 	testthat::local_mocked_bindings(.lde_quad_search_log = function(at, centre, ...) {
 		S = centre * exp(c(0, -0.12, 0.12))
@@ -3070,7 +3091,7 @@ test_that("the profile of the pair likelihood by the quadratic search agrees wit
 	}, .package = "lame")
 	fm = eb_fit(d, R = 1, dynamic_uv = TRUE)
 	expect_true(fm$converged)
-	expect_identical(fm$eb$uv_search, ff$eb$uv_search)
+	expect_identical(fm$eb$uv_dynamics$search, ff$eb$uv_dynamics$search)
 	expect_identical(fm$coefficients, ff$coefficients)
 })
 
@@ -3197,25 +3218,18 @@ rf_panel = function(family = "normal", n = 12, Tt = 4, seed = 3) {
 	list(Y = Y, X = X)
 }
 
-test_that("an exhausted budget is a classed error with the state, for the normal and count families", {
-	# the binary family: "an exhausted iteration budget is refused" above
+test_that("an exhausted iteration limit returns the last iterate with a warning, for the normal and count families", {
+	# the binary family: "an exhausted iteration limit returns the last iterate" above
 	for (fam in c("normal", "poisson")) {
 		d = rf_panel(fam)
-		err = expect_error(
+		w = NULL
+		fit = withCallingHandlers(
 			lame:::lame_dynamic_als(d$Y, d$X, family = fam, dynamic_ab = TRUE, max_iter = 2, verbose = FALSE),
-			class = "lame_als_convergence"
+			lame_als_unsettled = function(cnd) { w <<- cnd; invokeRestart("muffleWarning") }
 		)
-		expect_s3_class(err, "lame_als_eb")
-		msg = gsub("\\s+", " ", conditionMessage(err))
-		expect_match(
-			msg,
-			"did not reach the empirical-Bayes convergence criterion: it stopped after 2 passes (iteration limit)",
-			fixed = TRUE
-		)
-		expect_match(msg, "largest scaled residual of the empirical-Bayes equations is")
-		# the condition is an error, not a warning
-		expect_false(inherits(err, "warning"))
-		fit = err$fit
+		expect_s3_class(w, "warning")
+		msg = gsub("\\s+", " ", conditionMessage(w))
+		expect_match(msg, "reached its iteration limit after 2 iterations", fixed = TRUE)
 		expect_s3_class(fit, "lame_dynamic_als")
 		expect_false(fit$converged)
 		expect_equal(fit$iterations, 2L)
@@ -3276,7 +3290,7 @@ test_that("ame_als_bootstrap() refuses a dynamic empirical-Bayes normal fit, and
 	expect_equal(vcov(f30), vcov(fit), tolerance = 1e-12)
 })
 
-test_that("a position scale search that ends at an edge or unsettled is refused for normal and count panels as for binary", {
+test_that("a position scale search that ends at the upper edge or unsettled returns its fit with a warning for normal and count panels as for binary", {
 	skip_on_cran()
 	real = lame:::.lde_pos_profile
 	for (fam in c("normal", "poisson")) {
@@ -3285,7 +3299,8 @@ test_that("a position scale search that ends at an edge or unsettled is refused 
 			.lde_pos_profile = function(...) { pr = real(...); pr$at_edge = TRUE; pr$S = pr$range[2L]; pr },
 			.package = "lame"
 		)
-		err = expect_error(
+		w = NULL
+		fit = withCallingHandlers(
 			suppressMessages(
 				lame:::lame_dynamic_als(
 					d$Y,
@@ -3297,16 +3312,18 @@ test_that("a position scale search that ends at an edge or unsettled is refused 
 					verbose = FALSE
 				)
 			),
-			class = "lame_dynamic_uv_scale_edge"
+			lame_als_unsettled = function(cnd) { w <<- cnd; invokeRestart("muffleWarning") }
 		)
-		expect_s3_class(err$fit, "lame_dynamic_als")
-		expect_equal(err$fit$family, fam)
-		expect_true(is.finite(err$fit$eb$uv_scale))
+		expect_s3_class(w, "warning")
+		expect_identical(fit$eb$unsettled$termination, "scale edge")
+		expect_equal(fit$family, fam)
+		expect_true(is.finite(fit$eb$uv_dynamics$stationary_variance))
 		testthat::local_mocked_bindings(
 			.lde_pos_profile = function(...) { pr = real(...); pr$unsettled = TRUE; pr$n_near = 5L; pr$n_unsettled = 2L; pr },
 			.package = "lame"
 		)
-		err = expect_error(
+		w = NULL
+		fit = withCallingHandlers(
 			suppressMessages(
 				lame:::lame_dynamic_als(
 					d$Y,
@@ -3318,14 +3335,14 @@ test_that("a position scale search that ends at an edge or unsettled is refused 
 					verbose = FALSE
 				)
 			),
-			class = "lame_dynamic_uv_scale_unsettled"
+			lame_als_unsettled = function(cnd) { w <<- cnd; invokeRestart("muffleWarning") }
 		)
-		expect_s3_class(err, "lame_als_convergence")
-		expect_s3_class(err$fit, "lame_dynamic_als")
+		expect_s3_class(w, "warning")
+		expect_s3_class(fit, "lame_dynamic_als")
 		# the count in the message is the search's own evaluations, not a recount at the refined scale
 		expect_match(
-			gsub("\\s+", " ", conditionMessage(err)),
-			"did not settle at 2 of the 5 position scales nearest the minimum"
+			gsub("\\s+", " ", conditionMessage(w)),
+			"did not settle at 2 of the 5 scales nearest its minimum"
 		)
 	}
 })

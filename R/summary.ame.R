@@ -22,7 +22,10 @@
 #'       \item{rho}{Dyadic correlation (reciprocity in directed networks)}
 #'       \item{ve}{Residual variance}
 #'     }
-#'     For symmetric networks, only va and ve are estimated.}
+#'     For symmetric networks, only va and ve are estimated. The print leaves out
+#'     a row the model does not have: \code{ve} of a binary or ordinal model
+#'     (fixed at 1), \code{rho} of a fit with \code{dcor = FALSE}, \code{cab}
+#'     and \code{rho} of a bipartite model.}
 #'   \item{Rhat, Threshold and ESS}{A fit of two or more chains adds the
 #'     columns \code{Rhat}, \code{Threshold} and \code{ESS} to both tables.
 #'     \code{Rhat} is the split rank-normalised R-hat of Vehtari et al. (2021)
@@ -34,8 +37,10 @@
 #'     monitored quantity is compared, whichever is larger. The print names any
 #'     monitored quantity on which the chains disagree or hold too few effective
 #'     draws to be compared, or that they agree on every one. \code{ESS} is
-#'     the effective sample size of the pooled draws. A one-chain fit has none
-#'     of these columns: R-hat compares chains.}
+#'     the effective sample size of the pooled draws, the total over all chains
+#'     (\code{fit$rhat$ess} counts effective draws per split chain instead); for a
+#'     coefficient monitored per period it is the fewest over the periods. A
+#'     one-chain fit has none of these columns: R-hat compares chains.}
 #' }
 #'
 #' @param object an object of class "ame", typically the result of fitting an
@@ -45,21 +50,13 @@
 #'   \item{call}{The original function call}
 #'   \item{beta}{Matrix of regression coefficient estimates and statistics}
 #'   \item{variance}{Matrix of variance component estimates; every row is
-#'     reported (a single period carries no event-rate rule), with a note on
-#'     the intercept where a saturated cap withholds it}
+#'     reported (a single period carries no event-rate rule)}
 #'   \item{ab_var_unidentified}{\code{TRUE} when variance rows are \code{NA}}
-#'   \item{ab_coef_reason}{\code{"saturated"} when a cbin or frn fit whose
-#'     rows are all at the cap, or half of them with cells hidden, withholds
-#'     the intercept and row-covariate coefficients (\code{NA} otherwise); a
-#'     row at its cap leaves the level of the rows unbounded above, and in
-#'     simulated one-period designs the intercept interval covered 0.64 of the
-#'     panels with every row at the cap and 0.84 of those with cells hidden
-#'     and a share from 0.5, against 0.98 or more elsewhere}
+#'   \item{ab_coef_reason}{the reason the intercept is withheld; \code{NA}
+#'     for a single network, where no rule withholds it}
 #'   \item{prior_supplied}{\code{TRUE} when the fit's \code{prior} carried
 #'     \code{Sab0}, \code{eta0} or \code{etaab}; the print method names the
 #'     prior}
-#'   \item{odmax_saturated_share}{share of observed rows at their nomination
-#'     cap, which sets the sampler's prior pooling and the intercept rule (\code{NULL} off cbin / frn)}
 #' @author Cassy Dorff, Shahryar Minhas, Tosin Salau
 #' @seealso \code{\link{ame}}, \code{\link{print.summary.ame}}
 #' @method summary ame
@@ -151,18 +148,19 @@ summary.ame <- function(object, ...) {
 		ab_prior_text = if (ab_prior_supplied) .lame_ab_prior_text(fit) else NULL,
 		events_per_actor_period = fit$events_per_actor_period,
 		events_per_actor = fit$events_per_actor,
-		odmax_saturated_share = fit$odmax_saturated_share,
 		ab_coef_reason = .lame_ab_coef_reason(fit),
 		R = fit$R,
-		cells_hidden = fit$cells_hidden,
 		dynamic_ab = fit$dynamic_ab,
 		symmetric = isTRUE(fit$symmetric),
 		mode = fit$mode %||% "unipartite",
 		family = fit$family,
+		dcor = fit$dcor,
 		dynamic_uv = isTRUE(fit$dynamic_uv),
 		dynamic_ab = isTRUE(fit$dynamic_ab),
 		diagnostics = diag_block,
-		fallback_line = .lame_fallback_share_line(fit)
+		unsettled_line = .lame_chain_unsettled_line(fit$auto_extend),
+		latent_strength = .lame_dim_strength(fit),
+		rank_text = .lame_rank_text(fit)
 	)
 
 	class(sum_obj) <- "summary.ame"
@@ -188,55 +186,78 @@ print.summary.ame <- function(x, digits = 3, ...) {
 		cli::cli_verbatim(call_lines)
 
 		cli::cli_h3("Regression coefficients")
-		coef_table <- x$beta
-		coef_table <- round(coef_table, digits)
-		stars <- symnum(
-			x$beta[, "p_value"],
-			corr = FALSE,
-			na = FALSE,
-			cutpoints = c(0, 0.001, 0.01, 0.05, 0.1, 1),
-			symbols = c("***", "**", "*", ".", " ")
-		)
-		coef_table <- cbind(coef_table, " " = stars)
-		cli::cli_verbatim(utils::capture.output(print(coef_table, quote = FALSE, right = TRUE)))
-		cli::cli_verbatim(
-			"---",
-			"Signif. codes: 0 '***' 0.001 '**' 0.01 '*' 0.05 '.' 0.1 ' ' 1"
-		)
-		cli::cli_bullets(c(
-			"i" = "Stars are a visual hint from the posterior mean / SD only; for inference use the credible intervals."
-		))
+		if (nrow(x$beta) > 0L) {
+			coef_table <- x$beta
+			coef_table <- round(coef_table, digits)
+			stars <- symnum(
+				x$beta[, "p_value"],
+				corr = FALSE,
+				na = FALSE,
+				cutpoints = c(0, 0.001, 0.01, 0.05, 0.1, 1),
+				symbols = c("***", "**", "*", ".", " ")
+			)
+			coef_table <- cbind(coef_table, " " = stars)
+			cli::cli_verbatim(utils::capture.output(print(coef_table, quote = FALSE, right = TRUE)))
+			cli::cli_verbatim(
+				"---",
+				"Signif. codes: 0 '***' 0.001 '**' 0.01 '*' 0.05 '.' 0.1 ' ' 1"
+			)
+			cli::cli_bullets(c(
+				"i" = "Stars are a visual hint from the posterior mean / SD only; for inference use the credible intervals."
+			))
+		} else cli::cli_bullets(c(" " = .lame_no_coef_text))
 
 		cli::cli_h3("Variance components")
-		var_table <- round(x$variance, digits)
+		vc_print <- .lame_vc_print(x)
+		var_table <- round(vc_print$table, digits)
 		cli::cli_verbatim(utils::capture.output(print(var_table, quote = FALSE, right = TRUE)))
-
-		if (isTRUE(x$symmetric)) {
-			cli::cli_bullets(c(" " = "va = nodal variance, ve = residual variance"))
-		} else {
-			cli::cli_bullets(c(
-				" " = "va = sender variance, cab = sender-receiver covariance, vb = receiver variance, rho = dyadic correlation, ve = residual variance"
-			))
-		}
-		if (!is.null(x$mode) && x$mode == "bipartite") {
-			cli::cli_bullets(c("i" = "Bipartite model: rho and cab are fixed to 0."))
-		}
+		cli::cli_bullets(c(" " = vc_print$legend))
+		.lame_print_latent_lines(x)
 		# why va and cab are not estimated, or the prior they are reported under
 		for (st_ in .lame_ab_statements(x)) cli::cli_alert_info("{st_}", wrap = TRUE)
-		if (!is.null(x$fallback_line)) cli::cli_alert_info("{x$fallback_line}", wrap = TRUE)
+		if (!is.null(x$unsettled_line)) cli::cli_alert_warning("{x$unsettled_line}", wrap = TRUE)
 		.lame_print_gate_verdict(x$diagnostics)
 	})
 	invisible(x)
 }
 
+# rows of the variance table that a summary prints, and their legend: the rows the model does not
+# have are left out (see .lame_vc_absent). the summary object keeps every row
+.lame_vc_print <- function(x) {
+	tab <- x$variance
+	rn <- rownames(tab)
+	bip <- identical(x$mode, "bipartite")
+	drop <- .lame_vc_absent(x)
+	words <- if (isTRUE(x$symmetric)) {
+		c(va = "nodal variance", ve = "residual variance")
+	} else if (bip) {
+		c(va = "row variance", vb = "column variance", ve = "residual variance")
+	} else {
+		c(
+			va = "sender variance",
+			cab = "sender-receiver covariance",
+			vb = "receiver variance",
+			rho = "dyadic correlation",
+			ve = "residual variance"
+		)
+	}
+	keep <- !rn %in% drop
+	shown <- intersect(rn[keep], names(words))
+	list(
+		table = tab[keep, , drop = FALSE],
+		legend = paste(paste(shown, "=", words[shown]), collapse = ", ")
+	)
+}
+
 # Rhat, Threshold and ESS columns of a summary table: the R-hat and threshold of the between-chain
-# gate (fit$rhat) for a monitored quantity, and the diagnostics of the chains otherwise; a quantity
-# monitored per period shows its period with the largest R-hat
+# gate (fit$rhat) for a monitored quantity, a quantity monitored per period showing its period with the
+# largest R-hat, and the total effective draws over the chains (fit$diagnostics$ess)
 .lame_summary_chain_cols <- function(tab, fit) {
 	dg <- fit$diagnostics
-	if (is.null(dg) || (is.null(dg$rhat) && is.null(dg$ess)) || is.null(rownames(tab))) return(tab)
-	gate <- fit$rhat
 	rn <- rownames(tab)
+	if (is.null(rn)) return(tab)
+	if (is.null(dg) || (is.null(dg$rhat) && is.null(dg$ess))) return(tab)
+	gate <- fit$rhat
 	idx <- rep(NA_integer_, length(rn))
 	if (is.data.frame(gate) && nrow(gate) > 0L) for (r in seq_along(rn)) {
 		i <- match(rn[r], gate$parameter)
@@ -252,9 +273,20 @@ print.summary.ame <- function(x, digits = 3, ...) {
 		tab <- cbind(tab, Rhat = rh)
 		if (is.data.frame(gate) && !is.null(gate$threshold)) tab <- cbind(tab, Threshold = gate$threshold[idx])
 	}
-	if (!is.null(dg$ess)) tab <- cbind(tab, ESS = unname(dg$ess[rn]))
+	if (!is.null(dg$ess)) {
+		# total effective draws over the chains; a coefficient monitored per period shows its fewest
+		ess <- unname(dg$ess[rn])
+		for (r in which(is.na(ess))) {
+			per <- dg$ess[startsWith(names(dg$ess), paste0(rn[r], "["))]
+			if (length(per) && any(is.finite(per))) ess[r] <- min(per, na.rm = TRUE)
+		}
+		tab <- cbind(tab, ESS = ess)
+	}
 	tab
 }
+
+# the line a summary prints in place of the coefficient table of a fit without coefficients
+.lame_no_coef_text <- "None: the model has no intercept and no covariates."
 
 # the chain block of a summary: chains, largest R-hat, smallest ESS and the gate's verdict
 .lame_summary_diag <- function(fit) {

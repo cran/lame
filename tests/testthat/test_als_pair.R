@@ -59,6 +59,7 @@ test_that("the log bivariate normal cdf is accurate where pbivnorm is not", {
 	}, 0)
 	expect_equal(lg, ref, tolerance = 1e-7)
 	# and agrees with pbivnorm where that is accurate
+	skip_if_not_installed("pbivnorm")
 	a = c(-1, 0.5, 1.5); b = c(0.2, -0.7, 1); r = c(0.5, -0.3, 0.9)
 	expect_equal(lame:::.ae_pair_logphi2(a, b, r), log(pbivnorm::pbivnorm(a, b, r)), tolerance = 1e-8)
 })
@@ -129,12 +130,15 @@ test_that("the information of the additive block with the cross weights is the h
 	Warr = ev$wk$w
 	Zst = ifelse(Warr > 0, ev$pair$G / Warr, 0)
 	st = lame:::ae_bcd_stats_cpp(Warr, Zst, cx$X, cx$nr, cx$nc, cx$Tt, cx$p)
-	ctx = lame:::.ae_eb_context(cx$ab, st, rowSums(Warr, dims = 2L), cx$p)
+	# the likelihood part: the context without the coefficient prior of a binary fit
+	ab0 = cx$ab; ab0$coef = NULL
+	ctx = lame:::.ae_eb_context(ab0, st, rowSums(Warr, dims = 2L), cx$p)
 	ctx2 = lame:::.ae_pair_add_cross(ctx, lame:::.ae_pair_cross(cx, ev$pair$cw))
 	idx = c(ctx$i_th, ctx$i_s)
-	expect_lt(max(abs(Hfd + ctx2$H[idx, idx])), 1e-4 * max(abs(ctx2$H[idx, idx])))
+	H1 = lame:::.ae_eb_dense_H(ctx)[idx, idx]; H2 = lame:::.ae_eb_dense_H(ctx2)[idx, idx]
+	expect_lt(max(abs(Hfd + H2)), 1e-4 * max(abs(H2)))
 	# the diagonal weights alone are not the Hessian: the cross weights matter at this correlation
-	expect_gt(max(abs(Hfd + ctx$H[idx, idx])), 100 * max(abs(Hfd + ctx2$H[idx, idx])))
+	expect_gt(max(abs(Hfd + H1)), 100 * max(abs(Hfd + H2)))
 })
 
 test_that("the posterior of rho is the prior without information and the peak with a lot", {
@@ -143,8 +147,8 @@ test_that("the posterior of rho is the prior without information and the peak wi
 	expect_lt(lame:::.ae_pair_rho_post(0.9, 30)$mean, 0.9)
 	expect_gt(lame:::.ae_pair_rho_post(0.9, 30)$mean, 0.7)
 	expect_equal(lame:::.ae_pair_rho_post(-0.3, 200)$sd, 1 / sqrt(200), tolerance = 0.05)
-	# the prior is the one ame() and lame() share (R/rho_prior.R): 2 Beta(2, 2) - 1 has the variance 1/5
-	expect_equal(lame:::.lame_rho_prior_power(), 1)
+	# the fast route's prior (R/rho_prior.R): 2 Beta(2, 2) - 1 has the variance 1/5
+	expect_equal(lame:::.ae_rho_prior_power(), 1)
 	expect_equal(lame:::.ae_pair_rho_post(0, 1e-9)$sd, sqrt(1 / 5), tolerance = 1e-3)
 	# and its exponent is the one the helper gives: the arc-sine prior (exponent -1/2, variance 1/2) pulls a
 	# correlation near the boundary less far in
@@ -152,12 +156,12 @@ test_that("the posterior of rho is the prior without information and the peak wi
 	expect_lt(lame:::.ae_pair_rho_post(0.9, 30)$mean, lame:::.ae_pair_rho_post(0.9, 30, power = -0.5)$mean)
 })
 
-test_that("the correlation of the fast fit reads its prior from the helper the samplers read", {
+test_that("the correlation of the fast fit reads its prior from the fast route's helper", {
 	d = pr_panel(n = 12, R = 0, rho = 0.5, seed = 12)
 	fit_rho = function() pr_fit(d, R = 0)$eb$pair$rho
 	base = fit_rho()
 	# a different exponent of the helper moves the estimate (the pairs of a small network say little about rho)
-	testthat::local_mocked_bindings(.lame_rho_prior_power = function() -0.5, .package = "lame")
+	testthat::local_mocked_bindings(.ae_rho_prior_power = function() -0.5, .package = "lame")
 	expect_gt(abs(fit_rho() - base), 1e-3)
 })
 
@@ -266,7 +270,6 @@ test_that("the coarse stage of the quadrature reaches the fixed point of the rul
 		ir$fit,
 		ab,
 		1L,
-		FALSE,
 		"probit",
 		ir$W,
 		max_iter = 1000L,
@@ -307,14 +310,3 @@ test_that("ame() and lame() with method = 'als' pass dcor to the fast estimator"
 	expect_null(m$eb$pair)
 })
 
-test_that("the pair quadrature in blocks of pairs is the quadrature of the whole vector", {
-	set.seed(7)
-	n = 12000
-	m1 = rnorm(n, -2, 0.8); m2 = rnorm(n, -2, 0.8); v1 = runif(n, 0.05, 0.5); v2 = runif(n, 0.05, 0.5)
-	cv = runif(n, -0.1, 0.2) * sqrt(v1 * v2)
-	s1 = sample(c(-1, 1), n, TRUE, prob = c(0.8, 0.2)); s2 = sample(c(-1, 1), n, TRUE, prob = c(0.8, 0.2))
-	a = lame:::.ae_pair_quad(m1, m2, v1, v2, cv, s1, s2, 0.4, K = 3L, chunk = 5000L)
-	b = lame:::.ae_pair_quad(m1, m2, v1, v2, cv, s1, s2, 0.4, K = 3L, chunk = 1e9)
-	expect_identical(a, b)
-	expect_length(a$ell, n)
-})

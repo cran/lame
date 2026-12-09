@@ -207,19 +207,29 @@
 # (probit latent scale), the moment-scaled row/column-mean variance of log1p(y)
 # for Poisson. the EB fit of a directed unipartite network takes the prior of
 # ame() and lame() (R/uv_prior.R) instead
+# the factor side whose prior scale a bipartite posterior mode holds at 1: the side with fewer
+# actors, the receivers unless the table has more columns than rows, so the scale estimated is
+# that of the side with more actors ("none" for a one-mode fit or rank 0)
+.ae_fixed_side <- function(prep, R, symmetric) {
+	if (R == 0 || symmetric || !isTRUE(prep$bip)) return("none")
+	if (prep$nc > prep$nr) "sender" else "receiver"
+}
+
 .ae_uv_prior_scale <- function(y, family) {
 	# a normal response is in its own unit (R/normal_scale.R)
 	if (identical(family, "normal")) return(.lame_unit_sd(y, "normal"))
 	if (family != "poisson") return(1)
-	Ymom <- log1p(pmax(y, 0))
-	Ec <- Ymom - mean(Ymom, na.rm = TRUE)
-	a_tmp <- apply(Ec, 1, mean, na.rm = TRUE); a_tmp[is.na(a_tmp)] <- 0
-	b_tmp <- apply(Ec, 2, mean, na.rm = TRUE); b_tmp[is.na(b_tmp)] <- 0
-	vscale <- mean(c(stats::var(a_tmp), stats::var(b_tmp)), na.rm = TRUE)
-	if (!is.finite(vscale) || vscale <= 0) {
-		vscale <- max(stats::var(c(Ymom), na.rm = TRUE), 1e-12)
-	}
-	vscale
+	.lame_data_memo("uv_scale_poisson", y, function(y) {
+		Ymom <- log1p(pmax(y, 0))
+		Ec <- Ymom - mean(Ymom, na.rm = TRUE)
+		a_tmp <- apply(Ec, 1, mean, na.rm = TRUE); a_tmp[is.na(a_tmp)] <- 0
+		b_tmp <- apply(Ec, 2, mean, na.rm = TRUE); b_tmp[is.na(b_tmp)] <- 0
+		vscale <- mean(c(stats::var(a_tmp), stats::var(b_tmp)), na.rm = TRUE)
+		if (!is.finite(vscale) || vscale <= 0) {
+			vscale <- max(stats::var(c(Ymom), na.rm = TRUE), 1e-12)
+		}
+		vscale
+	})
 }
 
 # BCD-fit-shaped state built from a warm start, with factor scales seeded from
@@ -241,8 +251,14 @@
 				(uv_prior$kappa0 + 2 * nr * R)
 			sig2_u <- sig2_v <- rep(s2, R)
 		} else {
-			sig2_u <- (uv_prior$suv0 + colSums(U^2)) / (nr + uv_prior$kappa0)
-			sig2_v <- (uv_prior$suv0 + colSums(V^2)) / (nc + uv_prior$kappa0)
+			# the start splits the product's unit between the two factors; the side whose scale is
+			# held at 1 gives its share to the other
+			side <- .ae_default(uv_prior$fixed_side, "none")
+			if (side == "receiver") { U <- U * sqrt(uv_prior$unit); V <- V / sqrt(uv_prior$unit) }
+			if (side == "sender") { U <- U / sqrt(uv_prior$unit); V <- V * sqrt(uv_prior$unit) }
+			sig2_u <- if (side == "sender") rep(1, R) else (uv_prior$suv0 + colSums(U^2)) / (nr + uv_prior$kappa0)
+			sig2_v <- if (side == "receiver") rep(1, R) else
+				(uv_prior$suv0 + colSums(V^2)) / (nc + uv_prior$kappa0)
 		}
 	}
 	out <- list(
@@ -266,6 +282,48 @@
 	# and, for counts, the noise variance
 	for (nm in c("sab", "gamma", "ve")) if (!is.null(init[[nm]])) out[[nm]] <- init[[nm]]
 	out
+}
+
+# how often a reweighting loop may restart the cap on its residual from the current one (.ae_irls_run)
+.ae_irls_cap_resets <- 5L
+
+# smallest relaxation of the reweighting map (.ae_irls_run)
+.ae_irls_omega_min <- 2^-6
+
+# a posterior mode the reweighting loop leaves unsettled (its map cycles around the fixed point, or the
+# budget ends while the objective still falls) is continued from its last iterate with the map relaxed:
+# each continuation halves the relaxation, down to .ae_irls_omega_min, and the first that settles is
+# returned with the record stationarity$relaxed; NULL when none settles. run(init, omega) is the warm loop
+.ae_irls_relax <- function(ir, run) {
+	omega <- 1
+	cur <- ir
+	steps <- 0L
+	while (omega > .ae_irls_omega_min) {
+		omega <- omega / 2
+		nxt <- run(cur$fit, omega)
+		steps <- steps + nxt$irls_iters
+		if (isTRUE(nxt$stationarity$pass)) {
+			nxt$stationarity$relaxed <- list(
+				omega = omega,
+				steps = steps,
+				first_termination = ir$stationarity$termination,
+				first_steps = ir$irls_iters
+			)
+			return(nxt)
+		}
+		if (nxt$irls_iters > 0L) cur <- nxt
+	}
+	NULL
+}
+
+# whether the last four accepted steps of a reweighting loop alternate in the sign of their change of
+# the objective, with magnitudes within a factor of four of each other: a two-cycle of the map
+.ae_irls_two_cycle <- function(changes) {
+	n <- length(changes)
+	if (n < 4L) return(FALSE)
+	x <- changes[n - 3:0]
+	if (!all(is.finite(x)) || any(x == 0)) return(FALSE)
+	all(sign(x[-1L]) != sign(x[-4L])) && max(abs(x)) <= 4 * min(abs(x))
 }
 
 # damped step that stays a rank-R state, with product and penalty evaluated at
@@ -307,6 +365,7 @@
 #   vcov_mode  "full" (covariance and evidence), "coef" (the same without the
 #              standard errors of the effects and product, for a mode a
 #              variational stage refines), "evidence" (log determinant only) or "none"
+#   omega0     relaxation the loop starts at (1: the full map; .ae_irls_relax lowers it)
 # returns list(fit, Z, W, dev_trace, irls_iters, best_obj, data_deviance, eta,
 # stationarity)
 .ae_irls_run <- function(
@@ -326,7 +385,8 @@
 	ab_prior,
 	ve_fixed = NULL,
 	warm_retry = TRUE,
-	vcov_mode = c("full", "coef", "evidence", "none")
+	vcov_mode = c("full", "coef", "evidence", "none"),
+	omega0 = 1
 ) {
 	vcov_mode <- match.arg(vcov_mode)
 	if (is.null(irls_maxit)) irls_maxit <- max_iter
@@ -386,7 +446,13 @@
 		kappa0 <- uvp$df
 		suv0 <- uvp$psi
 	}
-	uv_prior <- if (R > 0) list(suv0 = suv0, kappa0 = kappa0) else NULL
+	# a bipartite fit holds the scale of one side at 1 (.ae_fixed_side); the other side's factors
+	# then carry the whole unit of the product (the response's for a normal fit), and their prior
+	# scale its square, as in the variational stage
+	fixed_side <- .ae_fixed_side(prep, R, symmetric)
+	factor_unit <- if (fixed_side != "none") .lame_unit_sd(y, family) else 1
+	suv0 <- suv0 * factor_unit
+	uv_prior <- if (R > 0) list(suv0 = suv0, kappa0 = kappa0, fixed_side = fixed_side, unit = factor_unit) else NULL
 
 	# an EB step runs a few BCD sweeps, then refreshes weights, Laplace correction
 	# and EM scale images, so the loop does not stall on stale weights
@@ -429,12 +495,16 @@
 			dev + (2 * suv0 + 2 * sum(abs(f$L))) / s2 +
 				(2 * nr * R + 2 * kappa0) * log(s2)
 		} else {
-			su <- pmax(scales$sig2_u, 1e-12)
+			# a scale held at 1 has no hyperprior
+			if (fixed_side == "sender") {
+				sv <- pmax(scales$sig2_v, 1e-12 * factor_unit^2)
+				return(dev + sum((suv0 + colSums(f[["V"]]^2)) / sv) + (nc + kappa0) * sum(log(sv)) + sum(f$U^2))
+			}
+			su <- pmax(scales$sig2_u, 1e-12 * factor_unit^2)
+			sender <- dev + sum((suv0 + colSums(f$U^2)) / su) + (nr + kappa0) * sum(log(su))
+			if (fixed_side == "receiver") return(sender + sum(f[["V"]]^2))
 			sv <- pmax(scales$sig2_v, 1e-12)
-			dev + sum((suv0 + colSums(f$U^2)) / su) +
-				(nr + kappa0) * sum(log(su)) +
-				sum((suv0 + colSums(f[["V"]]^2)) / sv) +
-				(nc + kappa0) * sum(log(sv))
+			sender + sum((suv0 + colSums(f[["V"]]^2)) / sv) + (nc + kappa0) * sum(log(sv))
 		}
 	}
 
@@ -512,6 +582,13 @@
 	inner_tol <- min(tol, 1e-8)
 	inner_refinements <- 0L
 	certificate_now <- NULL
+	# relaxation of the reweighting map: where the data barely inform the effects the Laplace
+	# correction the step carries from the incoming iterate makes the map overshoot, and accepted steps
+	# alternate up and down the objective around its fixed point; each such two-cycle halves the step
+	# taken toward the map's image, which leaves the fixed point as it is
+	omega <- omega0
+	changes <- numeric(0)
+	cap_resets <- 0L
 
 	for (k in seq_len(irls_maxit)) {
 		# with a noise variance, move it to its EM image first and form the
@@ -530,7 +607,8 @@
 			zk[, , t] <- .ae_symmetrize(zk[, , t])
 			wt[, , t] <- .ae_symmetrize(wt[, , t])
 		}
-		cand <- .ae_bcd_fit(
+		# a conditional solve that fails numerically ends the loop at the last accepted iterate
+		cand <- tryCatch(.ae_bcd_fit(
 			zk,
 			prep$X,
 			R,
@@ -558,8 +636,13 @@
 					)
 				),
 			ab_prior = eb_state(fit, eta_fit, terms_w)
-		)
+		), lame_als_numerical = function(e) e)
+		if (inherits(cand, "error")) {
+			termination <- "numerical failure of the conditional step"
+			break
+		}
 		if (has_ve) cand$ve <- ve_new
+		if (omega < 1) cand <- .ae_irls_blend(fit, cand, omega, symmetric)
 		eta_cand <- eta_of(cand)
 		terms_cand <- terms_of(eta_cand, cand)
 		dev_cand <- dev_fun(eta_cand, terms_cand)
@@ -567,18 +650,23 @@
 		work_cand <- work_fun(eta_cand, terms_cand)
 		dev_k <- pdev_of(cand, dev = dev_cand, work = work_cand)
 		prev <- pdev_of(fit, cand, dev = dev_fit, work = work_fit)
-		# the reweighted equations carry the previous Laplace correction, so a
-		# step is accepted when it lowers the scaled residual of the equations
+		# the reweighted equations carry the previous Laplace correction, so a step is accepted when it
+		# lowers the scaled residual of the equations, or when it lowers the objective against the
+		# iterate at the step's scales: the residual is not a descent function, and where the
+		# likelihood is nearly flat (row effects against a factor with constant receiver loadings) a
+		# step that lowers the objective can raise it
 		cert_cand <- cert_of(cand, eta_cand, work_cand, terms_cand)
 		merit_cand <- merit_of(cert_cand)
-		improves <- function(dev_s, merit_s) {
+		improves <- function(s, dev_s, merit_s, prev_s = pdev_of(fit, s, dev = dev_fit, work = work_fit)) {
+			if (!is.finite(dev_s)) return(FALSE)
 			# allow the residual to rise by 5 percent, never beyond twice the best
-			is.finite(dev_s) && merit_s < min(1.05 * merit_fit, 2 * merit_best)
+			merit_s < min(1.05 * merit_fit, 2 * merit_best) || dev_s < prev_s
 		}
 		anchor <- fit
+		accepted <- improves(cand, dev_k, merit_cand, prev)
 		# a full step can overshoot: halve toward the current iterate and keep
 		# the first improving point; stop when no halved step improves
-		if (!improves(dev_k, merit_cand)) {
+		if (!accepted) {
 			for (step in 2^(-seq_len(20L))) {
 				damped <- .ae_irls_blend(anchor, cand, step, symmetric)
 				eta_damped <- eta_of(damped)
@@ -588,7 +676,8 @@
 				dev_s <- pdev_of(damped, dev = dev_damped, work = work_damped)
 				cert_s <- cert_of(damped, eta_damped, work_damped, terms_damped)
 				merit_s <- merit_of(cert_s)
-				if (improves(dev_s, merit_s)) {
+				if (improves(damped, dev_s, merit_s)) {
+					accepted <- TRUE
 					cand <- damped; dev_k <- dev_s
 					eta_cand <- eta_damped; dev_cand <- dev_damped
 					terms_cand <- terms_damped; work_cand <- work_damped
@@ -598,11 +687,24 @@
 			}
 		}
 		dev_trace <- c(dev_trace, dev_k)
-		if (!improves(dev_k, merit_cand)) {
+		if (!accepted) {
+			# steps accepted for lowering the objective can leave the residual far above the best one
+			# reached, where no step meets the cap of twice that best: the cap then restarts from the
+			# current residual, so the iteration can reduce it again (at most .ae_irls_cap_resets times)
+			if (merit_best < merit_fit / 2 && cap_resets < .ae_irls_cap_resets) {
+				merit_best <- merit_fit
+				cap_resets <- cap_resets + 1L
+				next
+			}
 			termination <- "no improving conditional step"
 			break
 		}
 		conditional_gain <- c(conditional_gain, prev - dev_k)
+		changes <- c(changes, dev_k - prev)
+		if (.ae_irls_two_cycle(changes) && omega > .ae_irls_omega_min) {
+			omega <- omega / 2
+			changes <- numeric(0)
+		}
 		best_dev <- dev_k
 		best_fit <- cand
 		n_accepted <- n_accepted + 1L
@@ -695,22 +797,6 @@
 
 	# working response and weights at the final predictor
 	eta <- eta_fit
-	if (family == "binary") {
-		# a strict separating direction in the unpenalized linear part means no
-		# finite optimum exists
-		linear_eta <- eta - array(rep(best_fit$Omat, Tt), dim(y))
-		observed <- is.finite(y)
-		if (any(observed) && all(is.finite(linear_eta[observed])) &&
-				all((2 * y[observed] - 1) * linear_eta[observed] > 0)) {
-			cli::cli_abort(
-				c(
-					"Binary ALS has no finite estimate: the unpenalized linear predictor completely separates the observed outcomes.",
-					"i" = "Use {.fn ame} or {.fn lame} (MCMC) with proper coefficient and actor-effect priors."
-				),
-				class = "lame_als_separation"
-			)
-		}
-	}
 	working <- work_fit
 	working$z[unobserved] <- NA_real_
 	working$w[unobserved] <- NA_real_

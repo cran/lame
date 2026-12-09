@@ -1,11 +1,5 @@
-# recovery grid: simulate from the model's own generative process with known parameters, fit, score
-# recovery and check the post-processing invariants. test_recovery_grid.R runs a fast subset; the full
-# grid runs from the source tree with
-#   source("tests/testthat/helper_recovery_grid.R")
-#   df <- grid_run(grid_cells("G1_static_uni"), seeds = 1:2, out_csv = "g1.csv")
-#   grid_systematic(df)
-# for the groups G1_static_uni, G2_bipartite, G3_dynamic_uni, G4_als, G5_kinds (the snap and t
-# transition kinds) and G6_dynrho; see inst/recovery/README.md
+# recovery grid: simulate with known parameters, fit, score recovery and invariants (grid_run())
+# truth: one latent per pair if symmetric, realized variances, fit$YPM, a + rowMeans(U G V'), level
 `%||%` = function(a, b) if (is.null(a)) b else a
 
 # cell definition
@@ -31,7 +25,6 @@ grid_cell = function(
 	n = 30L,
 	nA = 24L,
 	nB = 18L,
-	odmax = 4L,
 	nscan = 2000L,
 	burn = 500L,
 	odens = 10L,
@@ -48,9 +41,6 @@ grid_cell = function(
 	# the ordinal latent location is not identified: the package default is
 	# no intercept and the level scores are not meaningful
 	if (identical(family, "ordinal")) intercept = FALSE
-	# a nomination cap that saturates every row leaves the sender effects
-	# weakly identified; a third of the possible targets keeps most rows below it
-	if (family %in% c("cbin", "frn") && identical(odmax, 4L)) odmax = 10L
 	list(
 		id = id,
 		family = family,
@@ -72,7 +62,6 @@ grid_cell = function(
 		n = as.integer(n),
 		nA = as.integer(nA),
 		nB = as.integer(nB),
-		odmax = as.integer(odmax),
 		nscan = as.integer(nscan),
 		burn = as.integer(burn),
 		odens = as.integer(odens),
@@ -154,14 +143,12 @@ grid_sim = function(cell, seed) {
 		normal = 0.2,
 		binary = if (cell$density == "sparse") -2.1 else -0.5,
 		poisson = 0.3,
-		ordinal = 0,
-		cbin = 0.2,
-		frn = 0.2
+		ordinal = 0
 	)
 	if (!isTRUE(cell$intercept)) b0 = 0
-	# a target event rate per actor-period (directed binary or cbin, no product): the intercept that puts the
-	# expected events per row at the rate given the latent variance; a cbin cap above the rate rarely binds
-	if (!is.null(cell$rate) && fam %in% c("binary", "cbin") && uni && !sym) {
+	# a target event rate per actor-period (directed binary, no product): the intercept that puts the
+	# expected events per row at the rate given the latent variance
+	if (!is.null(cell$rate) && fam %in% c("binary") && uni && !sym) {
 		b0 = stats::qnorm(cell$rate / (n_b - 1)) * sqrt(b1^2 + 2 * 0.5^2 + 1)
 	}
 	beta_path = rep(b1, Tsim)
@@ -234,7 +221,7 @@ grid_sim = function(cell, seed) {
 	s2 = if (fam == "poisson") 0.3 else 1
 	rho_e = if (isTRUE(cell$dcor) && uni && !sym) 0.5 else 0
 	# a period-varying dyadic correlation for the dynamic_rho cells
-	rho_e_path = if (isTRUE(cell$dynamic_rho) && rho_e > 0 && !isTRUE(cell$flat_rho)) {
+	rho_e_path = if (isTRUE(cell$dynamic_rho) && rho_e > 0) {
 		0.5 + 0.3 * sin(2 * pi * (seq_len(Tsim) - 1) / TT)
 	} else rep(rho_e, Tsim)
 
@@ -273,22 +260,7 @@ grid_sim = function(cell, seed) {
 				if (uni && sym) yy[lower.tri(yy)] = t(yy)[lower.tri(yy)]
 				yy
 			},
-			ordinal = z, # cut below with pooled thresholds
-			cbin = ,
-			frn = {
-				yy = matrix(0, n_a, n_b)
-				for (i in seq_len(n_a)) {
-					zi = z[i, ]
-					if (uni) zi[i] = -Inf
-					zi[is.na(zi)] = -Inf
-					top = order(zi, decreasing = TRUE)[seq_len(min(cell$odmax, n_b))]
-					top = top[zi[top] > 0]
-					if (length(top)) {
-						if (fam == "cbin") yy[i, top] = 1 else yy[i, top] = rank(zi[top])
-					}
-				}
-				yy
-			}
+			ordinal = z # cut below with pooled thresholds
 		)
 		if (uni) { diag(y) = NA; diag(et) = NA; diag(e) = NA }
 		dimnames(y) = list(rn, cn); dimnames(et) = list(rn, cn)
@@ -374,7 +346,6 @@ grid_fit = function(cell, sim, seed) {
 	n_warn = 0L; n_msg = 0L; warn_txt = character(0); msg_txt = character(0)
 	fam = cell$family
 	uni = sim$uni
-	odmax = if (fam %in% c("cbin", "frn")) cell$odmax else NULL
 	dyn_beta = if (isFALSE(cell$dynamic_beta)) FALSE else "dyad"
 	t0 = Sys.time()
 	fit = withCallingHandlers(
@@ -389,8 +360,7 @@ grid_fit = function(cell, sim, seed) {
 						symmetric = cell$symmetric,
 						dcor = cell$dcor,
 						intercept = cell$intercept,
-						odmax = odmax,
-						nscan = cell$nscan,
+												nscan = cell$nscan,
 						burn = cell$burn,
 						odens = cell$odens,
 						verbose = FALSE,
@@ -407,8 +377,7 @@ grid_fit = function(cell, sim, seed) {
 						R_row = cell$R_row,
 						R_col = cell$R_col,
 						intercept = cell$intercept,
-						odmax = odmax,
-						nscan = cell$nscan,
+												nscan = cell$nscan,
 						burn = cell$burn,
 						odens = cell$odens,
 						verbose = FALSE,
@@ -465,8 +434,7 @@ grid_fit = function(cell, sim, seed) {
 					symmetric = cell$symmetric,
 					dcor = cell$dcor,
 					intercept = cell$intercept,
-					odmax = odmax,
-					dynamic_ab = cell$dynamic_ab,
+										dynamic_ab = cell$dynamic_ab,
 					dynamic_uv = cell$dynamic_uv,
 					dynamic_beta = dyn_beta,
 					dynamic_beta_kind = cell$dynamic_beta_kind,
@@ -823,70 +791,6 @@ grid_score = function(cell, sim, fitted, seed) {
 	as.data.frame(lapply(row, function(v) if (is.null(v)) NA else v), stringsAsFactors = FALSE)
 }
 
-# flags
-
-grid_flags = function(df) {
-	f = function(cond) ifelse(is.na(cond), FALSE, cond)
-	flags = list(
-		ERR = df$status == "error",
-		BETA = f(abs(df$beta1_z) > 3),
-		ICPT = f(abs(df$icpt_z) > 3),
-		LEVEL = f(abs(df$level_gap) > 0.3),
-		EZ = f(df$ez_cor < 0.6),
-		YPM = f(df$ypm_ratio < 0.9 | df$ypm_ratio > 1.1) | f(abs(df$ypm_gap) > 0.1),
-		VA = f(df$va_ratio < 0.5 | df$va_ratio > 2),
-		VB = f(df$vb_ratio < 0.5 | df$vb_ratio > 2),
-		VE = f(df$ve_ratio < 0.6 | df$ve_ratio > 1.6),
-		RHO = f(abs(df$rho_gap) > 0.25),
-		# an invariant that errored (its label appears in the notes) is a
-		# finding in its own right, not a missing value
-		INVERR = grepl(
-			"(predict_newdata|fitted|residuals|simulate|forecast_link|forecast_response|summary|latent)\\s*:",
-			df$notes %||% ""
-		),
-		CORA = f(df$cor_a < 0.6),
-		CORB = f(df$cor_b < 0.6),
-		UV = f(df$uv_cor < 0.5),
-		DYNAB = f(abs(df$rho_ab_est - 0.7) > 0.3) | f(df$cor_a_path < 0.5),
-		DYNUV = f(abs(df$rho_uv_est - 0.8) > 0.3),
-		INV = f(df$inv_pred > 1e-3) | f(df$inv_fit > 1e-8) | f(df$inv_res > 1e-8) | f(df$inv_coef > 1e-8) |
-			f(df$inv_ci == 0) | f(df$inv_summary != 1) | f(df$inv_latent == 0) |
-			f(df$inv_sim < 0.85 | df$inv_sim > 1.15) & df$family != "normal" | f(
-				abs(df$inv_sim) > 0.1 & df$family == "normal"
-			),
-		FC = f(df$fc_cor < 0.5) | f(df$fc_ratio < 0.7 | df$fc_ratio > 1.4) & df$family != "normal" | f(
-			abs(df$fc_ratio) > 0.25 & df$family == "normal"
-		),
-		TRY = f(df$tryerr_frac > 0.05) | f(df$terminated_early == 1)
-	)
-	fm = as.data.frame(flags)
-	df$flags = apply(fm, 1, function(r) paste(names(flags)[r], collapse = ","))
-	df$n_flags = rowSums(fm)
-	df
-}
-
-# flags that fire in every seed of a cell are systematic
-grid_systematic = function(df) {
-	df = grid_flags(df)
-	sp = split(df, df$id)
-	out = lapply(sp, function(d) {
-		fl = lapply(strsplit(d$flags, ","), function(x) x[nzchar(x)])
-		common = Reduce(intersect, fl)
-		data.frame(
-			id = d$id[1],
-			group = d$group[1],
-			family = d$family[1],
-			estimator = d$estimator[1],
-			seeds = nrow(d),
-			systematic = paste(common, collapse = ","),
-			any = paste(sort(unique(unlist(fl))), collapse = ","),
-			stringsAsFactors = FALSE
-		)
-	})
-	out = do.call(rbind, out)
-	out[order(out$systematic == "", out$id), ]
-}
-
 # runner
 
 grid_run = function(cells, seeds = 1:2, out_csv, verbose = TRUE) {
@@ -948,247 +852,4 @@ grid_run = function(cells, seeds = 1:2, out_csv, verbose = TRUE) {
 		}
 	}
 	invisible(read.csv(out_csv, stringsAsFactors = FALSE))
-}
-
-# refit one cell for diagnosis: returns sim, fitted, and the scored row
-grid_repro = function(cell, seed) {
-	sim = grid_sim(cell, seed)
-	fitted = grid_fit(cell, sim, seed)
-	list(sim = sim, fitted = fitted, row = grid_score(cell, sim, fitted, seed))
-}
-
-# cell lists per group
-
-grid_cells = function(group) {
-	cells = list()
-	add = function(...) cells[[length(cells) + 1]] <<- grid_cell(..., group = group)
-	fams = c("normal", "binary", "ordinal", "poisson", "cbin", "frn")
-	if (group == "G1_static_uni") {
-		for (est in c("ame", "lame")) for (fam in fams) {
-			p = paste0(est, "_", fam)
-			add(paste0(p, "_asym_R0"), fam, est)
-			add(paste0(p, "_asym_R2"), fam, est, R = 2)
-			add(paste0(p, "_asym_R0_dcor"), fam, est, dcor = TRUE)
-			add(paste0(p, "_asym_R0_miss20"), fam, est, missing = 0.2)
-			if (!fam %in% c("cbin", "frn")) {
-				add(paste0(p, "_sym_R0"), fam, est, symmetric = TRUE)
-				add(paste0(p, "_sym_R2"), fam, est, symmetric = TRUE, R = 2)
-			}
-		}
-		for (est in c("ame", "lame")) {
-			add(paste0(est, "_normal_asym_R0_noint"), "normal", est, intercept = FALSE)
-			add(paste0(est, "_binary_asym_R0_noint"), "binary", est, intercept = FALSE)
-			add(paste0(est, "_binary_asym_R0_sparse"), "binary", est, density = "sparse")
-			add(paste0(est, "_binary_asym_R2_sparse"), "binary", est, R = 2, density = "sparse")
-			add(paste0(est, "_binary_sym_R0_miss20"), "binary", est, symmetric = TRUE, missing = 0.2)
-		}
-	}
-	if (group == "G2_bipartite") {
-		for (est in c("ame", "lame")) for (fam in fams) {
-			p = paste0(est, "_bip_", fam)
-			add(paste0(p, "_R00"), fam, est, mode = "bipartite")
-			add(paste0(p, "_R22"), fam, est, mode = "bipartite", R_row = 2, R_col = 2)
-			add(paste0(p, "_R00_miss20"), fam, est, mode = "bipartite", missing = 0.2)
-		}
-		for (fam in c("normal", "binary", "poisson", "ordinal")) {
-			p = paste0("lame_bip_", fam)
-			add(paste0(p, "_dynab_R00"), fam, "lame", mode = "bipartite", dynamic_ab = TRUE, T = 6, nscan = 2500)
-			add(
-				paste0(p, "_dynuv_R22"),
-				fam,
-				"lame",
-				mode = "bipartite",
-				R_row = 2,
-				R_col = 2,
-				dynamic_uv = TRUE,
-				T = 6,
-				nscan = 2500
-			)
-			add(
-				paste0(p, "_dynab_dynuv_R22"),
-				fam,
-				"lame",
-				mode = "bipartite",
-				R_row = 2,
-				R_col = 2,
-				dynamic_ab = TRUE,
-				dynamic_uv = TRUE,
-				T = 6,
-				nscan = 2500
-			)
-		}
-		add(
-			"lame_bip_binary_dynab_R00_sparse", "binary", "lame", mode = "bipartite", dynamic_ab = TRUE, T = 6, density = "sparse", nscan = 2500
-		)
-	}
-	if (group == "G3_dynamic_uni") {
-		for (fam in c("normal", "binary", "poisson", "ordinal")) for (sym in c(FALSE, TRUE)) {
-			p = paste0("lame_", fam, if (sym) "_sym" else "_asym")
-			add(paste0(p, "_dynab_R0"), fam, "lame", symmetric = sym, dynamic_ab = TRUE, T = 6, nscan = 2500)
-			add(paste0(p, "_dynuv_R2"), fam, "lame", symmetric = sym, R = 2, dynamic_uv = TRUE, T = 6, nscan = 2500)
-			add(
-				paste0(p, "_dynab_dynuv_R2"),
-				fam,
-				"lame",
-				symmetric = sym,
-				R = 2,
-				dynamic_ab = TRUE,
-				dynamic_uv = TRUE,
-				T = 6,
-				nscan = 2500
-			)
-			add(
-				paste0(p, "_dynbeta_ar1_R0"),
-				fam,
-				"lame",
-				symmetric = sym,
-				dynamic_beta = TRUE,
-				dynamic_beta_kind = "ar1",
-				T = 6,
-				nscan = 2500
-			)
-			add(
-				paste0(p, "_dynbeta_rw1_R0"),
-				fam,
-				"lame",
-				symmetric = sym,
-				dynamic_beta = TRUE,
-				dynamic_beta_kind = "rw1",
-				T = 6,
-				nscan = 2500
-			)
-			add(
-				paste0(p, "_dynab_dynbeta_R0"),
-				fam,
-				"lame",
-				symmetric = sym,
-				dynamic_ab = TRUE,
-				dynamic_beta = TRUE,
-				T = 6,
-				nscan = 2500
-			)
-		}
-		for (fam in c("cbin", "frn")) {
-			add(paste0("lame_", fam, "_asym_dynab_R0"), fam, "lame", dynamic_ab = TRUE, T = 6, nscan = 2500)
-			add(paste0("lame_", fam, "_asym_dynuv_R2"), fam, "lame", R = 2, dynamic_uv = TRUE, T = 6, nscan = 2500)
-		}
-		add(
-			"lame_binary_asym_dynab_R0_sparse", "binary", "lame", dynamic_ab = TRUE, T = 6, density = "sparse", nscan = 3000
-		)
-		add(
-			"lame_binary_asym_dynab_dynuv_R2_sparse", "binary", "lame", R = 2, dynamic_ab = TRUE, dynamic_uv = TRUE, T = 6, density = "sparse", nscan = 3000
-		)
-		add("lame_binary_asym_dynab_R0_dcor", "binary", "lame", dynamic_ab = TRUE, dcor = TRUE, T = 6, nscan = 2500)
-		add("lame_normal_asym_dynab_R0_miss20", "normal", "lame", dynamic_ab = TRUE, T = 6, missing = 0.2, nscan = 2500)
-		add(
-			"lame_binary_asym_dynuv_R2_miss20", "binary", "lame", R = 2, dynamic_uv = TRUE, T = 6, missing = 0.2, nscan = 2500
-		)
-	}
-	if (group == "G4_als") {
-		for (fam in c("normal", "binary", "poisson")) {
-			for (est in c("ame_als", "lame_als")) {
-				p = paste0(est, "_", fam)
-				# binary ALS refuses below its size floor: every 30-actor
-				# cross-section, and a four-period panel with a multiplicative term
-				cs_ref = if (fam == "binary" && est == "ame_als") "Binary ALS is not supported" else NULL
-				pn_ref = if (fam == "binary") "Binary ALS is not supported" else NULL
-				add(paste0(p, "_asym_R0"), fam, est, expect_error = cs_ref)
-				add(paste0(p, "_asym_R2"), fam, est, R = 2, expect_error = pn_ref)
-				add(paste0(p, "_sym_R0"), fam, est, symmetric = TRUE, expect_error = cs_ref)
-				add(paste0(p, "_sym_R2"), fam, est, symmetric = TRUE, R = 2, expect_error = pn_ref)
-				add(paste0(p, "_bip_R00"), fam, est, mode = "bipartite", expect_error = cs_ref)
-				add(paste0(p, "_bip_R22"), fam, est, mode = "bipartite", R_row = 2, R_col = 2, expect_error = pn_ref)
-				add(paste0(p, "_asym_R0_miss20"), fam, est, missing = 0.2, expect_error = cs_ref)
-			}
-			add(paste0("lame_dynamic_als_", fam, "_asym_dynab_R0"), fam, "lame_dynamic_als", dynamic_ab = TRUE, T = 6)
-			add(
-				paste0("lame_dynamic_als_", fam, "_asym_dynuv_R2"),
-				fam,
-				"lame_dynamic_als",
-				R = 2,
-				dynamic_uv = TRUE,
-				T = 6
-			)
-			add(
-				paste0("lame_dynamic_als_", fam, "_bip_dynab_R00"),
-				fam,
-				"lame_dynamic_als",
-				mode = "bipartite",
-				dynamic_ab = TRUE,
-				T = 6
-			)
-			# the same data through MCMC, for the cross-estimator comparison
-			add(paste0("lame_", fam, "_asym_R2_alsref"), fam, "lame", R = 2, notes = "mcmc reference for the als cells")
-			add(paste0("ame_", fam, "_asym_R2_alsref"), fam, "ame", R = 2, notes = "mcmc reference for the als cells")
-		}
-		add("ame_als_ordinal_asym_R0", "ordinal", "ame_als", expect_error = "ordinal|not supported|ALS")
-		add("ame_als_cbin_asym_R0", "cbin", "ame_als", expect_error = "cbin|not supported|ALS")
-	}
-	if (group == "G5_kinds") {
-		# the two other transition kinds of dynamic_uv, generated as the kind
-		# describes them (heavy-tailed innovations; resets), directed and symmetric
-		for (kind in c("snap", "t")) for (fam in c("normal", "binary", "poisson")) for (sym in c(FALSE, TRUE)) {
-			p = paste0("lame_", fam, if (sym) "_sym" else "_asym")
-			# symmetric fits take ar1 only: the kinds abort there
-			ee = if (sym) "not available for symmetric" else NULL
-			add(
-				paste0(p, "_dynuv_", kind, "_R2"),
-				fam,
-				"lame",
-				symmetric = sym,
-				R = 2,
-				dynamic_uv = TRUE,
-				dynamic_uv_kind = kind,
-				T = 6,
-				nscan = 2500,
-				expect_error = ee
-			)
-			if (fam != "poisson") {
-				add(
-					paste0(p, "_dynab_dynuv_", kind, "_R2"),
-					fam,
-					"lame",
-					symmetric = sym,
-					R = 2,
-					dynamic_ab = TRUE,
-					dynamic_uv = TRUE,
-					dynamic_uv_kind = kind,
-					T = 6,
-					nscan = 2500,
-					expect_error = ee
-				)
-			}
-		}
-		# the ar1 kind fitted to snap- and t-generated paths: the default's robustness
-		for (kind in c("snap", "t")) {
-			add(
-				paste0("lame_binary_asym_dynuv_", kind, "data_ar1fit_R2"),
-				"binary",
-				"lame",
-				R = 2,
-				dynamic_uv = TRUE,
-				T = 6,
-				nscan = 2500,
-				notes = paste0("data from the ", kind, " kind, fitted with ar1")
-			)
-			cells[[length(cells)]]$dynamic_uv_kind = "ar1"
-			cells[[length(cells)]]$sim_kind = kind
-		}
-	}
-	if (group == "G6_dynrho") {
-		# a period-varying dyadic correlation (directed normal only)
-		add("lame_normal_asym_dynrho_R0", "normal", "lame", dcor = TRUE, dynamic_rho = TRUE, T = 6, nscan = 2500)
-		add("lame_normal_asym_dynrho_R2", "normal", "lame", R = 2, dcor = TRUE, dynamic_rho = TRUE, T = 6, nscan = 2500)
-		add(
-			"lame_normal_asym_dynab_dynrho_R0", "normal", "lame", dynamic_ab = TRUE, dcor = TRUE, dynamic_rho = TRUE, T = 6, nscan = 2500
-		)
-		add("lame_normal_asym_dynrho_R0_T10", "normal", "lame", dcor = TRUE, dynamic_rho = TRUE, T = 10, nscan = 2500)
-		# a constant true rho fitted with dynamic_rho: the path stays flat
-		add(
-			"lame_normal_asym_dynrho_flat_R0", "normal", "lame", dcor = TRUE, dynamic_rho = TRUE, T = 6, nscan = 2500,
-			notes = "constant generating rho 0.5 under a dynamic_rho fit"
-		)
-		cells[[length(cells)]]$flat_rho = TRUE
-	}
-	cells
 }

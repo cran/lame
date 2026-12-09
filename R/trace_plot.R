@@ -31,7 +31,7 @@
 #'   per-period dyadic correlation of \code{dynamic_rho} fits
 #'
 #' A quantity the model fixes draws no panel: the error variance of the
-#' binary, ordinal, cbin and frn families (fixed at 1), the dyadic correlation
+#' binary and ordinal families (fixed at 1), the dyadic correlation
 #' and sender-receiver covariance of bipartite fits, the dyadic correlation of
 #' a fit with \code{dcor = FALSE} and the receiver terms of a symmetric fit.
 #' Such a quantity is left out only when its draws are constant, so a stuck
@@ -122,10 +122,12 @@ trace_plot <- function(
 	chain_vec <- fit$chain_indicator
 	has_chains <- !is.null(chain_vec) && length(unique(chain_vec)) > 1L
 
-	# display labels for variance components and dynamic hyperparameters
+	# display labels for variance components and dynamic hyperparameters; a
+	# bipartite network has rows and columns, not senders and receivers
+	bip <- identical(fit$mode, "bipartite")
 	vc_labels <- c(
-		"va" = "Sender variance",
-		"vb" = "Receiver variance",
+		"va" = if (bip) "Row variance" else "Sender variance",
+		"vb" = if (bip) "Column variance" else "Receiver variance",
 		"cab" = "Sender-receiver covariance",
 		"rho" = "Dyadic correlation",
 		"ve" = "Error variance"
@@ -186,7 +188,7 @@ trace_plot <- function(
 	# quantities the model fixes; one is left out only when its draws are
 	# constant, so a stuck chain on an estimated quantity still shows
 	fixed_vc <- c(
-		if (isTRUE(fit$family %in% c("binary", "ordinal", "cbin", "frn"))) "ve",
+		if (isTRUE(fit$family %in% c("binary", "ordinal"))) "ve",
 		if (identical(fit$mode, "bipartite")) c("cab", "rho"),
 		if (identical(fit$dcor, FALSE)) "rho",
 		if (isTRUE(fit$symmetric)) c("vb", "cab", "rho")

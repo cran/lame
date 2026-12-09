@@ -61,6 +61,40 @@ test_that("the retirement loop retires the weakest column of an iteration that d
 	expect_identical(none$retirement$effective_rank, 0L); expect_false(none$retirement$settled)
 })
 
+test_that("a rank is never retired against a lower rank whose lower bound is missing", {
+	# rank 2 has a bound; rank 1 did not settle and has none; rank 0 has a lower one
+	mk = function(Rr, elbo) {
+		U = matrix(1, 6, Rr) %*% diag(seq(Rr, 1), Rr)
+		list(
+			fit = list(
+				U = if (Rr > 0L) U,
+				V = if (Rr > 0L) U,
+				eb_mf = list(record = list(converged = FALSE, termination = "converged", elbo = elbo, iterations = 5L))
+			),
+			stationarity = list(pass = Rr == 0L, termination = "no improving conditional step"),
+			irls_iters = 30L,
+			retained = Rr
+		)
+	}
+	bounds = list(-100, NULL, -200)
+	ranks = integer(0)
+	run = function(init, Rr) { ranks <<- c(ranks, Rr); mk(Rr, bounds[[3L - Rr]]) }
+	ir = lame:::.ae_retire_columns(run, NULL, 2L, FALSE, TRUE)
+	expect_identical(ranks, c(2L, 1L))
+	expect_identical(ir$retained, 2L)
+	expect_null(ir$retirement)
+	expect_identical(ir$unsettled$rank, 2L)
+	expect_identical(ir$unsettled$elbo, -100)
+	expect_true(is.na(ir$unsettled$elbo_lower))
+	# the warning says why the rank was kept
+	w = tryCatch(lame:::.ae_warn_unsettled(ir$unsettled, FALSE), warning = function(w) w)
+	expect_match(conditionMessage(w), "Rank 1 has no variational lower bound to compare with", fixed = TRUE)
+	# a rank without a bound of its own is still retired
+	bounds = list(NULL, -150, -200)
+	ir = lame:::.ae_retire_columns(run, NULL, 2L, FALSE, TRUE)
+	expect_identical(ir$retirement$effective_rank, 1L)
+})
+
 test_that("an iteration that only ran out of a shortened budget is refused at its rank, not reduced in rank", {
 	mk = function(Rr, termination) {
 		U = matrix(1, 6, Rr) %*% diag(seq(Rr, 1), Rr)
@@ -100,16 +134,19 @@ test_that("an iteration that only ran out of a shortened budget is refused at it
 		max_iter = 200L
 	)
 	expect_identical(full$retirement$effective_rank, 0L)
-	# a fit with a shortened budget is refused at the rank asked for
+	# a fit with a shortened budget is returned at the rank asked for, at its last iterate
 	d = ret_sim_binary(30, 1, -1, 51)
-	err = tryCatch(
-		suppressMessages(
-			suppressWarnings(ame_als(d$Y, Xdyad = d$X, R = 1, family = "binary", max_iter = 3, verbose = FALSE))
-		),
-		error = function(e) e
-	)
-	expect_s3_class(err, "lame_als_convergence")
-	expect_match(conditionMessage(err), "(rank 1)", fixed = TRUE)
+	w = NULL
+	fit = suppressMessages(withCallingHandlers(
+		ame_als(d$Y, Xdyad = d$X, R = 1, family = "binary", max_iter = 3, verbose = FALSE),
+		lame_als_unsettled = function(e) { w <<- e; invokeRestart("muffleWarning") },
+		warning = function(e) invokeRestart("muffleWarning")
+	))
+	expect_s3_class(w, "lame_als_unsettled")
+	expect_match(conditionMessage(w), "No lower rank settled in place of rank 1", fixed = TRUE)
+	expect_identical(fit$R, 1L)
+	expect_false(fit$converged)
+	expect_null(fit$eb$retirement)
 })
 
 test_that("the weakest column of an undirected fit is the one with the smallest eigenvalue", {
@@ -125,57 +162,27 @@ test_that("the weakest column of an undirected fit is the one with the smallest 
 	expect_identical(dim(lame:::.ae_init_keep(list(U = matrix(1, 3, 2), V = matrix(2, 3, 2)), 2L)$U), c(3L, 1L))
 })
 
-test_that("a sparse rank-2 network whose posterior mode does not settle retires its weakest column and reports it", {
+test_that("a sparse rank-2 network whose posterior mode used to stall settles at the rank asked for", {
 	skip_on_cran()
-	# this rank-2 network does not settle at rank 2 under the data-scaled factor prior (R/uv_prior.R)
+	# the reweighting loop of 87ed0d2 stopped this network at rank 2 ("no improving conditional step") and the
+	# fit retired a column; the relaxed reweighting map and the restarted residual cap (.ae_irls_run) settle it
 	d = ret_sim_binary(50, 2, -3, 309)
-	said = list()
-	fit = suppressMessages(withCallingHandlers(
-		suppressWarnings(ame_als(d$Y, Xdyad = d$X, R = 2, family = "binary", verbose = FALSE)),
-		lame_als_retirement = function(m) said[[length(said) + 1L]] <<- m
-	))
+	fit = suppressMessages(suppressWarnings(ame_als(d$Y, Xdyad = d$X, R = 2, family = "binary", verbose = FALSE)))
 	expect_true(fit$converged)
-	expect_identical(fit$R, 1L)
-	expect_identical(fit$R_requested, 2L)
-	# the fit says at once that it is the rank-1 fit, not only when it is printed
-	expect_length(said, 1L)
-	expect_match(conditionMessage(said[[1L]]), "Rank 2 was requested; the data support 1")
-	ret = fit$eb$retirement
-	expect_identical(ret$requested_rank, 2L); expect_identical(ret$effective_rank, 1L); expect_true(ret$settled)
-	expect_identical(ret$steps[[1L]]$stage, "posterior mode")
-	expect_match(ret$steps[[1L]]$termination, "no improving conditional step")
-	expect_lt(ret$steps[[1L]]$share, 1)
-	# it is the fit of rank 1, with its evidence and its standard errors
-	f1 = suppressMessages(suppressWarnings(ame_als(d$Y, Xdyad = d$X, R = 1, family = "binary", verbose = FALSE)))
-	expect_equal(unname(coef(fit)), unname(coef(f1)), tolerance = 1e-8)
-	expect_equal(fit$UVPM, f1$UVPM, tolerance = 1e-8)
-	expect_equal(fit$eb$log_marginal, f1$eb$log_marginal, tolerance = 1e-8)
-	expect_equal(unname(fit$eb$se), unname(f1$eb$se), tolerance = 1e-8)
-	expect_equal(dim(fit$U), c(50L, 1L))
-	expect_identical(ncol(fit$eb$factor_posterior$Sig) %||% 1L, 1L)
-	# print and summary report the retirement; the methods work on the fit of the effective rank
-	expect_match(
-		paste(capture.output(print(fit)), collapse = "\n"),
-		"Rank 2 was requested; the data support 1",
-		fixed = TRUE
-	)
-	sm = summary(fit)
-	expect_identical(sm$retirement$effective_rank, 1L)
+	expect_identical(fit$R, 2L)
+	expect_null(fit$eb$retirement)
 	expect_true(all(is.finite(vcov(fit))))
-	expect_equal(dim(fitted(fit)), c(50L, 50L))
-	rf = suppressMessages(suppressWarnings(ame_als_refit(fit)))
-	expect_identical(rf$R, 1L)
-	# the product of this weak network is withheld from the report; the variational means are the fit's state
-	expect_true(all(is.finite(lame:::.ae_product_restore(fit)$UVPM)))
 })
 
 test_that("a five-node pair rule that stalls is refined to seven nodes and the fit converges without retiring a column", {
 	skip_on_cran()
-	# network 201 stalled until a directed binary fit read its factor scale from the rows' full second moments
-	d = ret_sim_binary(50, 2, -3, 217)
+	# the cold start of the mode, whose trajectory this test follows (the default start is .ae_spectral_start)
+	testthat::local_mocked_bindings(.ae_spectral_start = function(ir0, R, start = NULL) start, .package = "lame")
+	# network 201 stalls under the five-node rule
+	d = ret_sim_binary(50, 2, -3, 201)
 	# the unit factor prior IW(2R + 2, (2R + 2) I) makes the five-node rule stall on this network, so it is set here
 	testthat::local_mocked_bindings(
-		.lame_uv_prior_moments = function(Y, family, odmax = NULL) list(vscale = 1, vdfmlt = 1),
+		.lame_uv_prior_moments = function(Y, family, ...) list(vscale = 1, vdfmlt = 1),
 		.package = "lame"
 	)
 	fit = suppressMessages(suppressWarnings(ame_als(d$Y, Xdyad = d$X, R = 2, family = "binary", verbose = FALSE)))
@@ -189,20 +196,20 @@ test_that("a five-node pair rule that stalls is refined to seven nodes and the f
 	expect_identical(rf$eb$pair$quad, 7L)
 })
 
-test_that("an example network at rank 6 returns its rank-5 fit, and a rank that settles is not retired", {
+test_that("an example network settles at ranks 5 and 6, and a rank that settles is not retired", {
 	skip_on_cran()
-	# the first Lazega network (the second settles at rank 6 with six live columns since a directed
-	# binary fit gives the effect covariance the weight of one actor)
+	# the first Lazega network
 	data("lazegalaw", package = "lame", envir = environment())
 	Y = lazegalaw$Y[, , 1L]
 	diag(Y) = NA
 	fit = suppressMessages(suppressWarnings(ame_als(Y, R = 6, family = "binary", verbose = FALSE)))
 	expect_true(fit$converged)
-	expect_identical(fit$R, 5L)
-	expect_identical(fit$R_requested, 6L)
+	expect_identical(fit$R, 6L)
+	expect_null(fit$eb$retirement)
 	f5 = suppressMessages(suppressWarnings(ame_als(Y, R = 5, family = "binary", verbose = FALSE)))
+	expect_true(f5$converged)
+	expect_identical(f5$R, 5L)
 	expect_null(f5$eb$retirement)
-	expect_equal(unname(coef(fit)), unname(coef(f5)), tolerance = 1e-8)
 })
 
 test_that("a refinement that still does not settle after retiring every column is refused with the state and the requested rank", {
@@ -213,4 +220,152 @@ test_that("a refinement that still does not settle after retiring every column i
 	expect_match(conditionMessage(err), "rank 0")
 	# without retirement the message does not mention it
 	expect_false(grepl("retired", conditionMessage(tryCatch(lame:::.ae_mf_refuse(rec, 2L), error = function(e) e))))
+})
+
+# a rank-3 fit of a small directed binary network made to stop short at rank 3 with a lower bound above rank 2's
+# (the stage mock of the reviewer's reproduction); `stage` is the stage that stops, `drop_vcov` removes the
+# covariance of the rank-3 iterate so its standard errors cannot be formed
+unsettled_fit = function(stage = "variational refinement", drop_vcov = FALSE, bootstrap = 0L) {
+	orig = lame:::.ae_mf_stage
+	ranks = integer(0)
+	mock = function(prep, ir, ab_prior, Rr, ...) {
+		ranks <<- c(ranks, Rr)
+		out = orig(prep, ir, ab_prior, Rr, ...)
+		if (Rr == 3L) {
+			out$fit$eb_mf$record$elbo = out$fit$eb_mf$record$elbo + 1e3
+			if (stage == "posterior mode") {
+				out$stationarity$pass = FALSE
+				out$stationarity$termination = "iteration limit"
+				out$fit$converged = FALSE
+			} else {
+				out$fit$eb_mf$record$converged = FALSE
+				out$fit$eb_mf$record$termination = "iteration limit"
+			}
+			if (drop_vcov) out$fit$eb_vcov$vcov = NULL
+		}
+		out
+	}
+	testthat::local_mocked_bindings(.ae_mf_stage = mock, .package = "lame")
+	set.seed(1)
+	n = 25
+	Y = 1 * (matrix(rnorm(n * n), n) > 0.5)
+	diag(Y) = NA
+	dimnames(Y) = list(paste0("r", 1:n), paste0("r", 1:n))
+	warned = list(); said = list()
+	fit = withCallingHandlers(
+		ame_als(Y, family = "binary", R = 3, verbose = FALSE, bootstrap = bootstrap),
+		lame_als_unsettled = function(w) { warned[[length(warned) + 1L]] <<- w; invokeRestart("muffleWarning") },
+		lame_als_retirement = function(w) { said[[length(said) + 1L]] <<- w; invokeRestart("muffleWarning") },
+		warning = function(w) invokeRestart("muffleWarning"),
+		message = function(m) invokeRestart("muffleMessage")
+	)
+	list(fit = fit, warned = warned, said = said, ranks = ranks, Y = Y)
+}
+
+test_that("an unsettled rank above the next rank down is returned at its last iterate with one warning", {
+	u = unsettled_fit()
+	fit = u$fit
+	expect_identical(fit$R, 3L)
+	expect_null(fit$R_requested); expect_null(fit$eb$retirement)
+	# rank 3 and rank 2 are each fitted once
+	expect_identical(u$ranks, c(3L, 2L))
+	expect_length(u$warned, 1L)
+	expect_s3_class(u$warned[[1L]], "lame_als_unsettled")
+	msg = conditionMessage(u$warned[[1L]])
+	expect_match(msg, "The rank-3 fit did not converge: its variational refinement reached its iteration limit", fixed = TRUE)
+	expect_match(msg, "larger `max_iter` continues the fit", fixed = TRUE)
+	expect_length(u$said, 0L)
+	un = fit$eb$unsettled
+	expect_identical(un$rank, 3L); expect_identical(un$stage, "variational refinement")
+	expect_identical(un$termination, "iteration limit")
+	expect_gt(un$elbo, un$elbo_lower)
+	expect_false(fit$converged)
+	# the mode is certified, so its Laplace evidence stands; every reported quantity is finite
+	expect_true(is.finite(fit$eb$log_marginal))
+	expect_true(all(is.finite(coef(fit)))); expect_true(all(is.finite(vcov(fit)))); expect_true(all(is.finite(confint(fit))))
+	expect_identical(dim(fit$U), c(25L, 3L)); expect_true(all(is.finite(fit$U)))
+	off = row(u$Y) != col(u$Y)
+	expect_true(all(is.finite(fitted(fit)[off]))); expect_true(all(is.finite(predict(fit)[off])))
+	expect_true(all(is.finite(simulate(fit, nsim = 1, seed = 2)$Y[[1L]][off])))
+	expect_match(paste(capture.output(print(fit)), collapse = " "), "The rank-3 fit did not converge", fixed = TRUE)
+	expect_identical(summary(fit)$unsettled$rank, 3L)
+})
+
+test_that("an unsettled posterior mode kept for its lower bound stores its Laplace evidence as missing", {
+	u = unsettled_fit("posterior mode")
+	fit = u$fit
+	expect_identical(fit$R, 3L)
+	expect_length(u$warned, 1L)
+	msg = conditionMessage(u$warned[[1L]])
+	expect_match(msg, "its posterior mode reached its iteration limit", fixed = TRUE)
+	expect_match(msg, "is NA", fixed = TRUE)
+	expect_identical(fit$eb$unsettled$stage, "posterior mode")
+	expect_identical(fit$eb$log_marginal, NA_real_)
+	expect_true(all(is.na(unlist(fit$eb$laplace))))
+	expect_identical(fit$eb$variational$mode_log_marginal, NA_real_)
+	expect_true(all(is.finite(sqrt(diag(vcov(fit))))))
+	# logLik does not point to a rank evidence that is missing
+	expect_false(grepl("log_marginal", conditionMessage(tryCatch(logLik(fit), error = function(e) e)), fixed = TRUE))
+})
+
+test_that("an unsettled rank whose estimates cannot be formed returns the rank already fitted below it, and says why", {
+	u = unsettled_fit(drop_vcov = TRUE)
+	fit = u$fit
+	# the rank-2 fit, whose columns without product (if any) leave the report only
+	expect_identical(fit$eb$retirement$fitted_rank, 2L); expect_identical(fit$R_requested, 3L)
+	expect_identical(fit$R, 2L - length(fit$eb$retirement$empty_columns))
+	expect_identical(u$ranks, c(3L, 2L))
+	expect_length(u$warned, 0L)
+	expect_null(fit$eb$unsettled)
+	expect_true(fit$converged)
+	ret = fit$eb$retirement
+	expect_identical(ret$effective_rank, fit$R); expect_true(ret$settled)
+	expect_identical(ret$steps[[1L]]$reason, "not formed")
+	expect_identical(ret$steps[[1L]]$stage, "variational refinement")
+	expect_length(u$said, 1L)
+	msg = conditionMessage(u$said[[1L]])
+	expect_true(inherits(u$said[[1L]], "warning"))
+	expect_match(msg, "Rank 3 was requested; the fit kept", fixed = TRUE)
+	expect_match(msg, "The fit is the rank-2 fit", fixed = TRUE)
+	expect_match(msg, "Rank 3 did not converge: its variational refinement reached its iteration limit", fixed = TRUE)
+	expect_false(grepl("data support", msg, fixed = TRUE))
+	pr = paste(capture.output(print(fit)), collapse = " ")
+	expect_match(pr, "Rank 3 did not converge", fixed = TRUE)
+	expect_false(grepl("data support", pr, fixed = TRUE))
+	# it is the rank-2 fit
+	f2 = suppressWarnings(suppressMessages(ame_als(u$Y, family = "binary", R = 2, verbose = FALSE)))
+	expect_equal(unname(coef(fit)), unname(coef(f2)), tolerance = 1e-8)
+	expect_equal(fit$eb$log_marginal, f2$eb$log_marginal, tolerance = 1e-8)
+})
+
+test_that("a bootstrap asked for at an unsettled rank above the next rank down bootstraps the rank already fitted below it", {
+	skip_on_cran()
+	u = unsettled_fit(bootstrap = 30L)
+	fit = u$fit
+	expect_identical(fit$eb$retirement$fitted_rank, 2L); expect_identical(fit$R_requested, 3L)
+	expect_identical(fit$R, 2L - length(fit$eb$retirement$empty_columns))
+	expect_identical(u$ranks[1:2], c(3L, 2L))
+	expect_length(u$warned, 0L)
+	expect_null(fit$eb$unsettled)
+	expect_identical(fit$eb$retirement$steps[[1L]]$reason, "bootstrap")
+	expect_false(is.null(fit$bootstrap)); expect_null(fit$meta$bootstrap_not_run)
+	msg = conditionMessage(u$said[[1L]])
+	expect_true(inherits(u$said[[1L]], "warning"))
+	expect_match(msg, "Rank 3 was requested; the fit kept", fixed = TRUE)
+	expect_match(msg, "The fit is the rank-2 fit", fixed = TRUE)
+	expect_match(msg, "Rank 3 did not converge: its variational refinement reached its iteration limit", fixed = TRUE)
+	expect_match(msg, "the bootstrap asked for is not formed at an iterate that has not settled", fixed = TRUE)
+	expect_false(grepl("data support", msg, fixed = TRUE))
+})
+
+test_that("the unsettled warning points to max_iter only after an iteration limit", {
+	un = list(rank = 2L, stage = "posterior mode", termination = "no improving conditional step", iterations = 38L)
+	stall = tryCatch(lame:::.ae_warn_unsettled(un, TRUE), warning = function(w) w)
+	expect_s3_class(stall, "lame_als_unsettled")
+	expect_match(conditionMessage(stall), "found no step that improves its objective after 38 iterations", fixed = TRUE)
+	expect_false(grepl("max_iter", conditionMessage(stall), fixed = TRUE))
+	expect_false(grepl("max_iter", paste(capture.output(lame:::.ae_print_unsettled(un), type = "message"), collapse = " "), fixed = TRUE))
+	un$termination = "iteration limit"
+	limit = tryCatch(lame:::.ae_warn_unsettled(un, FALSE), warning = function(w) w)
+	expect_match(conditionMessage(limit), "larger `max_iter` continues the fit", fixed = TRUE)
 })

@@ -201,8 +201,6 @@ transform_to_response <- function(Z, family, s2 = 0, exposure = 1) {
 		# variance of its lognormal layer, exposure the offset
 		poisson = if (exposure == 0) Z * 0 else exp(Z + s2 / 2 + log(exposure)),
 		ordinal = Z, # link scale: no cutpoints here
-		cbin = pnorm(Z),
-		frn = Z,
 		Z # default passthrough
 	)
 }
@@ -213,7 +211,7 @@ transform_to_response <- function(Z, family, s2 = 0, exposure = 1) {
 #' stored draws of the mean response given each draw. For binary models these
 #' are tie probabilities, for normal models the linear predictor, and for
 #' ordinal models with explicit cutpoints the expected category value. For
-#' cbin, frn and data-induced ordinal models they are the average of ten
+#' data-induced ordinal models they are the average of ten
 #' outcomes replicated at each stored draw. For MCMC Poisson models, these are mean counts,
 #' \eqn{\exp(\eta + \sigma^2 / 2)}, at the posterior mean \eqn{\eta} of the
 #' linear predictor and the posterior mean \eqn{\sigma^2} of the residual
@@ -249,8 +247,7 @@ fitted.ame <- function(object, ...) {
 #' \tabular{ll}{
 #'   \strong{family} \tab \strong{variance} \cr
 #'   normal \tab \eqn{\sigma^2_e}, the posterior mean residual variance \cr
-#'   binary, cbin \tab \eqn{\mu (1 - \mu)} (a cbin cell is a nomination with
-#'     that marginal probability) \cr
+#'   binary \tab \eqn{\mu (1 - \mu)} \cr
 #'   poisson \tab \eqn{\mu + \mu^2 (e^{\sigma^2_e} - 1)}, the variance of a
 #'     count when \eqn{y \sim \mathrm{Poisson}(e^z)} and
 #'     \eqn{z \sim N(\eta, \sigma^2_e)} \cr
@@ -258,10 +255,7 @@ fitted.ame <- function(object, ...) {
 #'     posterior-mean linear predictor; with explicit cutpoints the
 #'     posterior-mean cutpoints, with data-induced cutpoints those that
 #'     reproduce the observed category shares (the rule the posterior
-#'     predictive draws use) \cr
-#'   frn \tab not defined: a rank within its row has a variance that depends on
-#'     the other cells of the row, and the call is an error of class
-#'     \code{lame_pearson_residuals}
+#'     predictive draws use)
 #' }
 #' A cell whose variance is zero has no standardised residual and is
 #' \code{NA}.
@@ -332,8 +326,12 @@ residuals.ame <- function(object, type = c("response", "pearson"), ...) {
 #'   \eqn{E[u_{T+h} v_{T+h}'] = \rho_{uv}^{2h} E[u_T v_T']} off the diagonal,
 #'   so the forecast carries \code{UVPM} at period \eqn{T} forward by
 #'   \eqn{\rho_{uv}^{2h}} and each draw's propagated coordinates enter only as
-#'   the deviation around that mean. Static positions are carried forward
-#'   unchanged. Dynamic additive effects are propagated as
+#'   the deviation around that mean. On a fit with moving positions whose
+#'   reported intercept carries the product's average the decay acts on the product as drawn, \code{UVPM}
+#'   plus the average that the reported intercept carries (\code{UV_MEAN} at
+#'   period \eqn{T}), and that average comes off the intercept. Static
+#'   positions are carried forward unchanged. Dynamic additive effects are
+#'   propagated as
 #'   their actor level plus an AR(1) deviation.
 #'
 #'   For MCMC Poisson models the response is the mean count of a cell in a
@@ -360,9 +358,21 @@ residuals.ame <- function(object, type = c("response", "pearson"), ...) {
 #'   last level; an RW2 or Matern 3/2 coefficient is drawn from the Gaussian
 #'   conditional of its prior over the fitted and future periods (an RW2 path
 #'   extends its last slope, a Matern path returns toward zero over its length
-#'   scale), each at the draw's innovation scale. Dynamic coefficient forecasts
-#'   require equally spaced periods; actor-specific coefficient laws are
-#'   refused.
+#'   scale), each at the draw's innovation scale. Actor-specific slopes
+#'   (\code{dynamic_beta_per_actor}) move from each draw's last-period slopes by
+#'   their AR(1) conditioned on the sum over actors being zero: over gap \eqn{d},
+#'   \eqn{\theta_{T+d} = \rho^d \theta_T} plus independent innovations of variance
+#'   \eqn{\sigma^2 (1 - \rho^{2d}) / (1 - \rho^2)}, centred over the actors
+#'   (\code{RHO_ACTOR}, \code{SIGMA_ACTOR}).
+#'   Moving coefficients, moving positions and moving effects take the gaps of
+#'   \code{time_index} and move over the last fitted gap \eqn{d} into every
+#'   future period: an AR(1) coefficient with persistence \eqn{\rho^d} and
+#'   innovation variance \eqn{\sigma^2 (1 - \rho^{2d}) / (1 - \rho^2)}, an RW1
+#'   path (and the intercept path of \code{dynamic_ab}) with variance
+#'   \eqn{\sigma^2 d}, RW2 and Matern 3/2 paths by their conditional at the
+#'   future times; positions of kinds ar1, t and snap and the deviations of
+#'   \code{dynamic_ab} likewise, a snap position resetting over gap \eqn{d}
+#'   with probability \eqn{1 - (1 - \pi)^d}, \eqn{\pi} = \code{pi_snap}.
 #' @param by_draw When \code{TRUE} and \code{h > 0}, returns an
 #'   \code{n x n x h x n_draws} array of per-draw forecasts instead of
 #'   per-period means.
@@ -382,8 +392,8 @@ residuals.ame <- function(object, type = c("response", "pearson"), ...) {
 #'   \eqn{z \sim N(\eta, ve)} for \code{"poisson"}. For explicit ordinal models,
 #'   credible intervals summarize numeric category expectations using matched
 #'   saved cutpoints; prediction intervals summarize category draws including
-#'   unit Gaussian observation noise. For \code{"binary"}, \code{"cbin"},
-#'   \code{"frn"} and data-induced ordinal models, this option retains the
+#'   unit Gaussian observation noise. For \code{"binary"} and data-induced
+#'   ordinal models, this option retains the
 #'   existing credible interval convention and reports that choice. Ignored for in-sample
 #'   (\code{h = 0}) predictions.
 #'   Outcome forecasts preserve symmetric and within-dyad observation dependence.
@@ -511,9 +521,9 @@ predict.lame <- function(
 	if (is.null(newdata)) {
 		if (type == "response") {
 			# return the stored response-scale summary, as in fitted.lame
-			if (!is.null(object$YPM)) return(object$YPM)
+			if (!is.null(object$YPM)) return(.lame_stored_fitted(object))
 		}
-		EZ <- object$EZ
+		EZ <- if (is.null(object$EZ)) NULL else .lame_stored_link(object)
 		if (is.null(EZ)) {
 			cli::cli_warn("EZ not available in model object")
 			return(object$YPM)
@@ -555,11 +565,6 @@ predict.lame <- function(
 			length(object$EZ %||% list(1))
 		)
 		beta_names <- colnames(object$BETA)
-	}
-	is_dyad <- if (is.null(beta_names)) {
-		c(FALSE, rep(TRUE, nrow(beta_per_t) - 1L))[seq_len(nrow(beta_per_t))]
-	} else {
-		grepl("_dyad$|\\.dyad$", beta_names)
 	}
 	# per-period multiplicative term from the stored posterior-mean product, the identified
 	# quantity that fit$EZ, fitted() and the forecaster use
@@ -678,19 +683,21 @@ predict.lame <- function(
 #'
 #' @method fitted lame
 #' @export
-fitted.lame <- fitted.ame
+fitted.lame <- function(object, ...) {
+	.lame_require_draws(object, "fitted")
+	.lame_stored_fitted(object)
+}
 
 #' Extract residuals from LAME model
 #'
 #' Response residuals are \code{Y - fitted(object)} in each period. Pearson
 #' residuals scale them by the standard deviation the family assigns to a
 #' response with that fitted value, as in \code{\link{residuals.ame}}: the
-#' residual variance for the normal family, \eqn{\mu (1 - \mu)} for binary and
-#' cbin, \eqn{\mu + \mu^2 (e^{\sigma^2_e} - 1)} for Poisson (the fitted mean
+#' residual variance for the normal family, \eqn{\mu (1 - \mu)} for binary,
+#' \eqn{\mu + \mu^2 (e^{\sigma^2_e} - 1)} for Poisson (the fitted mean
 #' \eqn{\mu} carries the exposure of the period), and the variance of the
 #' category distribution at the posterior-mean linear predictor for ordinal
-#' fits. The frn family has no cell-wise variance and is an error of class
-#' \code{lame_pearson_residuals}. A cell whose variance is zero is \code{NA}.
+#' fits. A cell whose variance is zero is \code{NA}.
 #'
 #' @param object Fitted LAME model
 #' @param type Type of residuals ("response" or "pearson")
@@ -723,7 +730,8 @@ residuals.lame <- function(object, type = c("response", "pearson"), ...) {
 	# posterior-mean linear predictor of the period
 	eta <- if (type == "pearson" && identical(object[["family", exact = TRUE]], "ordinal"))
 		reconstruct_EZ(object)
-	if (is.null(eta)) eta <- vector("list", length(object$YPM))
+	ypm <- .lame_stored_fitted(object)
+	if (is.null(eta)) eta <- vector("list", length(ypm))
 
 	# lame stores Y and YPM as lists
 	mapply(function(y, ypm, eta_t) {
@@ -743,5 +751,5 @@ residuals.lame <- function(object, type = c("response", "pearson"), ...) {
 			}
 			.pearson_residual(object, y, ypm, eta_t)
 		}
-	}, Y, object$YPM, eta, SIMPLIFY = FALSE)
+	}, Y, ypm, eta, SIMPLIFY = FALSE)
 }

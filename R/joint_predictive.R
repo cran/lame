@@ -111,8 +111,9 @@
 		u <- at(state$U, uv, 4L); v <- at(state$V, uv, 4L)
 		if (identical(fit$mode, "bipartite")) {
 			g <- matrix(state$G[, , uv], dim(state$G)[1L], dim(state$G)[2L])
-			eta <- eta + u %*% g %*% t(v)
-		} else eta <- eta + u %*% t(v)
+			# less the average this draw's reported intercept carries (fit$UV_MEAN)
+			eta <- eta + (u %*% g %*% t(v) - .lame_uv_mean_at(fit, s, t))
+		} else eta <- eta + (u %*% t(v) - .lame_uv_mean_at(fit, s, t))
 	}
 	eta
 }
@@ -166,24 +167,8 @@
 				matrix(levels[findInterval(as.vector(Z), cuts, left.open = TRUE) + 1L], nrow(Z), ncol(Z))
 			}
 		},
-		cbin = NULL,
-		frn = NULL,
 		cli::cli_abort("Unsupported predictive observation family.")
 	)
-	if (family %in% c("cbin", "frn")) {
-		zz <- Z; zz[is.na(zz)] <- -Inf
-		yo <- .sim_absent_yo(fit, t, nrow(Z), bip)
-		if (!is.null(yo)) zz[is.na(yo)] <- -Inf
-		cap <- rep_len(fit$odmax %||% Inf, nrow(Z)); Y <- matrix(0, nrow(Z), ncol(Z))
-		for (i in seq_len(nrow(Z))) {
-			eligible <- which(is.finite(zz[i, ]) & zz[i, ] > 0)
-			eligible <- eligible[order(zz[i, eligible], decreasing = TRUE)]
-			if (is.finite(cap[i])) eligible <- head(eligible, cap[i])
-			if (length(eligible)) Y[i, eligible] <- if (family == "cbin") 1 else rank(zz[i, eligible])
-		}
-		Y[is.na(Z)] <- NA_real_
-		if (!is.null(yo)) Y[is.na(yo)] <- NA_real_
-	}
 	if (!bip) diag(Y) <- NA_real_
 	if (sym) Y[lower.tri(Y)] <- t(Y)[lower.tri(Y)]
 	dimnames(Y) <- dimnames(Z) <- dimnames(eta)
