@@ -1,7 +1,7 @@
 Package: lame
 Title: Longitudinal Additive and Multiplicative Effects Models for
         Networks
-Version: 1.4.3
+Version: 1.4.4
 Authors@R: c(
     person("Cassy", "Dorff", role = "aut"),
     person("Shahryar", "Minhas", , "minhassh@msu.edu", role = c("aut", "cre")),
@@ -31,6 +31,6 @@ Config/testthat/edition: 3
 SystemRequirements: C++17
 RoxygenNote: 7.3.3
 NeedsCompilation: yes
-Packaged: 2026-12-09 15:04:33 UTC; s7m
+Packaged: 2026-12-10 16:39:10 UTC; s7m
 Repository: CRAN
-Date/Publication: 2026-12-09 18:20:02 UTC
+Date/Publication: 2026-12-11 09:50:02 UTC
